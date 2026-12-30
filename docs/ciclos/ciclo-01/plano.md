@@ -99,7 +99,7 @@
   - `bora/core/perfil_decisor.py`: coleta read-only multi-projeto, deduplicação por prioridade de fonte, decaimento por recência, separação local vs. global, detecção de divergência (`fora do seu padrão`), renderização das 6 seções estáveis e JSON (sempre conselho, nunca autoridade). O perfil persistido e a versão injetada em prompts passam por `sanitizar_texto_airlock` no ponto de escrita (`DTC-001`), contendo apenas padrões decisórios do próprio operador.
   - `bora/core/notificador.py`: Telegram em stdlib pura (`urllib.request`): `enviar_telegram` (divisão em 4096 chars), `enviar_foto_telegram` e `enviar_documento_telegram` (`multipart/form-data`, aviso de egresso, sanitização de legenda pelo Airlock); sanitização de token em **todas** as exceções (`HTTPError`, `URLError`, respostas inválidas); parser anti-ambiguidade (`A ou B`, `talvez`, `B` sem justificativa, `C` sem ajuste); distinção explícita entre `[D]` humano e `[D]` automático por EOF/timeout.
   - Comando: `python3 -m unittest tests.test_legislativo_core -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-005 — feat(core): implementar packs, sensores cli, visual e eval
 
