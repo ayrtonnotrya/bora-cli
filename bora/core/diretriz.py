@@ -146,7 +146,7 @@ _RE_EVIDENCIA_VERIFICAVEL = re.compile(
     r"(?i)(?:\b\d+(?:[.,]\d+)?\s*(?:%|ms|segundos?|s\b|kb|kib|mb|mib|bytes?|"
     r"itens?|etapas?|testes?|linhas?|arquivos?|vezes|x\b)|\b\d+\s*(?:<=|>=|==|!=|<|>)\s*\d+|"
     r"\b(?:<=|>=|==|!=)\s*\d+|`[^`]+`|"
-    r"\b(?:python3?|unittest|pytest|git|bora|grep|rg|make|assert|exit|statem?)\b|"
+    r"\b(?:python3?|unittest|pytest|git|bora|grep|rg|make|assert|exit)\b|"
     r"\b[A-Za-z0-9_./-]+\.(?:" + _RE_EXTENSOES_CAMINHO + r")\b|"
     r"\b(?:status|selo|exit|saida|saída)\s*(?:=|:|em|igual)\s*[A-Za-z0-9_]+)"
 )

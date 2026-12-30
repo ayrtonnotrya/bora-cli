@@ -358,7 +358,7 @@ def atualizar_manifesto(
     commits_anteriores: list[str] = []
     for linha in anterior.splitlines():
         casou = re.match(r"^-\s+`?([0-9a-f]{7,40})`?\s+(.+)$", linha.strip())
-        if casou and "feat" in casou.group(2):
+        if casou:
             commits_anteriores.append(f"`{casou.group(1)}` {casou.group(2).strip()}")
     for item in etapas_lista:
         if item.get("commit"):
@@ -481,7 +481,7 @@ def registrar_commit_etapa(
     commits = []
     for linha in anterior.splitlines():
         casou = re.match(r"^-\s+`?([0-9a-f]{7,40})`?\s+(.+)$", linha.strip())
-        if casou and "feat" in casou.group(2):
+        if casou:
             commits.append(f"`{casou.group(1)}` {casou.group(2).strip()}")
     novo_commit = f"`{commit}` {sanitizar_texto_airlock(titulo)}"
     if not any(item.split()[0] == novo_commit.split()[0] for item in commits):

@@ -267,6 +267,21 @@ Objetivo claro.
         self.assertTrue(mensuravel.ok)
         self.assertFalse(mensuravel.criterios_vagos)
 
+    def test_linter_nao_trata_state_como_evidencia_verificavel(self) -> None:
+        texto = DIRETRIZ_VALIDA.replace(
+            "- **DIR-002** — `python3 -m unittest` executa a suíte e retorna exit 0 em até 30 s.",
+            "- **DIR-002** — O sistema deve apresentar state adequado.",
+        )
+        padrao = validar_qualidade_diretriz(texto, Path("."))
+        self.assertEqual(len(padrao.criterios_vagos), 1)
+
+        texto_status = DIRETRIZ_VALIDA.replace(
+            "- **DIR-002** — `python3 -m unittest` executa a suíte e retorna exit 0 em até 30 s.",
+            "- **DIR-002** — O sistema deve retornar status = OK.",
+        )
+        mensuravel = validar_qualidade_diretriz(texto_status, Path("."))
+        self.assertEqual(len(mensuravel.criterios_vagos), 0)
+
     def test_linter_caminhos_novos_e_insumos(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = _criar_projeto(Path(tmp))
@@ -654,6 +669,38 @@ nome = "Verificador"
             estado = json.loads(caminho_sessao_conceber(projeto).read_text())
             self.assertEqual(estado["status"], "PAUSADA")
             self.assertEqual(estado["rascunho"], "# Diretriz Manual")
+
+    def test_sessao_canonica_concepcao_e_retoma_legado(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp))
+
+            def executor(prompt: str, **kwargs):
+                return "resposta de entrevista"
+
+            codigo = cmd_conceber(
+                [],
+                projeto=projeto,
+                executor=executor,
+                entrada=["iniciar", "/pausar"],
+                saida=io.StringIO(),
+            )
+            self.assertEqual(codigo, 0)
+            canonica = projeto / CAMINHO_SESSAO_CONCEPCAO
+            self.assertEqual(canonica.name, "_concepcao_sessao.json")
+            self.assertTrue(canonica.is_file())
+            legado = (
+                projeto
+                / ".bora"
+                / "runtime"
+                / "consolidado"
+                / "_concecao_sessao.json"
+            )
+            self.assertFalse(legado.exists())
+            canonica.rename(legado)
+            sessao = SessaoConcepcao.retomar(projeto)
+            self.assertEqual(sessao.status, "PAUSADA")
+            sessao.salvar()
+            self.assertTrue(canonica.is_file())
 
     def test_read_only_guard_reverte_alteracao_e_novo_arquivo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

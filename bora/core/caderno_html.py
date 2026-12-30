@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -23,6 +24,9 @@ from .git_workspace import detectar_referencias_efemeras, sanear_referencias_dur
 SCHEMA_VERSION = 1
 ORIGEM_CADERNO = "bora.core.caderno_html:gerar_caderno_html"
 NOME_CADERNO = "caderno-revisao-ciclo-{ciclo}.html"
+NOME_SELOS_SENSORES = "selos-sensores.json"
+ORIGEM_SELOS_SENSORES = "bora.core.caderno_html:selos_sensores"
+SCHEMA_VERSION_SELOS = 1
 _EXTENSOES_PREVIA = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 _EXTENSOES_RENDERIZADAS = (".svg", ".pdf", ".png", ".jpg", ".jpeg")
 
@@ -149,6 +153,265 @@ def _coletar_arquivos(
     return tuple(encontrados)
 
 
+def caminho_selos_sensores(
+    projeto: Union[str, Path], ciclo: Union[int, str]
+) -> Path:
+    ciclo_txt = _nome_ciclo(ciclo)
+    return (
+        Path(projeto)
+        / CICLOS_DIR
+        / f"ciclo-{ciclo_txt}"
+        / NOME_SELOS_SENSORES
+    )
+
+
+def _limpar_estrutura_selo(valor: Any) -> Any:
+    if valor is None or isinstance(valor, (bool, int, float)):
+        return valor
+    if isinstance(valor, str):
+        if _e_efemero(valor):
+            return ""
+        return sanitizar_texto_airlock(valor)
+    if isinstance(valor, Mapping):
+        resultado: dict[str, Any] = {}
+        for chave, item in valor.items():
+            chave_limpa = _limpar_estrutura_selo(str(chave))
+            if not chave_limpa:
+                continue
+            item_limpo = _limpar_estrutura_selo(item)
+            if item_limpo in ("", None):
+                continue
+            resultado[str(chave_limpa)] = item_limpo
+        return resultado
+    if isinstance(valor, (list, tuple)):
+        itens = [_limpar_estrutura_selo(item) for item in valor]
+        return [item for item in itens if item not in ("", None)]
+    texto = _limpar_estrutura_selo(str(valor))
+    return texto
+
+
+def _entrada_selo_sensor(
+    etapa: str, item: Any, *, tipo: str
+) -> dict[str, Any]:
+    dados = item.to_dict() if hasattr(item, "to_dict") else dict(item or {})
+    entrada: dict[str, Any] = {
+        "etapa": str(etapa or ""),
+        "tipo": tipo,
+        "nome": str(
+            dados.get("nome")
+            or dados.get("id")
+            or ("sensor" if tipo == "sensor" else "guarda")
+        ),
+        "origem": str(dados.get("origem") or ORIGEM_SELOS_SENSORES),
+        "status": str(dados.get("status") or ""),
+        "metricas": dict(dados.get("metricas") or {}),
+        "detalhes": list(dados.get("detalhes") or ()),
+        "fis": list(dados.get("fis") or ()),
+    }
+    selo = str(dados.get("selo") or "").strip()
+    if selo:
+        entrada["selo"] = selo
+    for chave in ("modo", "bloqueado", "alerta", "ferramenta_ausente"):
+        if chave in dados:
+            entrada[chave] = dados[chave]
+    limpo = _limpar_estrutura_selo(entrada)
+    return limpo if isinstance(limpo, dict) else {}
+
+
+def _ler_documento_selos_sensores(
+    raiz: Path, ciclo: Union[int, str]
+) -> Optional[dict[str, Any]]:
+    caminho = caminho_selos_sensores(raiz, ciclo)
+    if not caminho.is_file():
+        return None
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(dados, Mapping)
+        or dados.get("schema_version") != SCHEMA_VERSION_SELOS
+        or not isinstance(dados.get("selos"), list)
+    ):
+        return None
+    return dict(dados)
+
+
+def _gravar_selos_sensores(
+    raiz: Path,
+    ciclo: Union[int, str],
+    entradas: Sequence[Mapping[str, Any]],
+    *,
+    status: str,
+) -> Path:
+    ciclo_txt = _nome_ciclo(ciclo)
+    selos = [_limpar_estrutura_selo(dict(item)) for item in entradas]
+    selos = [item for item in selos if isinstance(item, dict)]
+    hash_referencia = _sha256_texto(
+        json.dumps(
+            {"ciclo": ciclo_txt, "selos": selos},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
+    documento = {
+        "schema_version": SCHEMA_VERSION_SELOS,
+        "origem": ORIGEM_SELOS_SENSORES,
+        "hash_referencia": hash_referencia,
+        "timestamp_iso_local": timestamp_iso_local(),
+        "status": status,
+        "ciclo": ciclo_txt,
+        "selos": selos,
+    }
+    texto = json.dumps(documento, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    texto = sanitizar_texto_airlock(texto)
+    verificar_residual_airlock(texto, arquivo=NOME_SELOS_SENSORES)
+    destino = caminho_selos_sensores(raiz, ciclo)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    escrever_texto_atomico(destino, texto)
+    return destino
+
+
+def ler_selos_sensores(
+    projeto: Union[str, Path], ciclo: Union[int, str]
+) -> list[dict[str, Any]]:
+    raiz = Path(projeto).resolve()
+    documento = _ler_documento_selos_sensores(raiz, ciclo)
+    if not documento:
+        return []
+    return [
+        dict(item)
+        for item in documento.get("selos", [])
+        if isinstance(item, Mapping)
+    ]
+
+
+def registrar_selos_sensores_etapa(
+    projeto: Union[str, Path],
+    ciclo: Union[int, str],
+    etapa: str,
+    res_sensores: Any,
+) -> Optional[Path]:
+    """Anexa/atualiza selos e métricas duráveis da etapa concluída."""
+    if res_sensores is None:
+        return None
+    raiz = Path(projeto).resolve()
+    entradas_novas: list[dict[str, Any]] = []
+    for item in getattr(res_sensores, "resultados", ()) or ():
+        entradas_novas.append(_entrada_selo_sensor(etapa, item, tipo="sensor"))
+    for item in getattr(res_sensores, "guardas", ()) or ():
+        entradas_novas.append(_entrada_selo_sensor(etapa, item, tipo="guarda"))
+    entradas_novas = [item for item in entradas_novas if item]
+    if not entradas_novas:
+        return None
+    anteriores = [
+        item
+        for item in ler_selos_sensores(raiz, ciclo)
+        if str(item.get("etapa") or "") != str(etapa)
+    ]
+    entradas = anteriores + entradas_novas
+    return _gravar_selos_sensores(
+        raiz, ciclo, entradas, status="ATUALIZADO"
+    )
+
+
+def consolidar_selos_sensores(
+    projeto: Union[str, Path],
+    ciclo: Union[int, str],
+    selos_extras: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """Consolida selos-sensores.json no fechamento mantendo dados duráveis."""
+    raiz = Path(projeto).resolve()
+    anteriores = [
+        item
+        for item in ler_selos_sensores(raiz, ciclo)
+        if str(item.get("tipo") or "") != "fechamento"
+    ]
+    fechamento: list[dict[str, Any]] = []
+    for item in selos_extras:
+        if isinstance(item, Mapping):
+            entrada = dict(item)
+            entrada.setdefault("etapa", "")
+            entrada["tipo"] = "fechamento"
+            entrada.setdefault(
+                "nome", str(item.get("gravacao") or item.get("nome") or "fechamento")
+            )
+            fechamento.append(_limpar_estrutura_selo(entrada))
+        else:
+            fechamento.append(
+                {
+                    "etapa": "",
+                    "tipo": "fechamento",
+                    "nome": "fechamento",
+                    "status": str(item),
+                }
+            )
+    entradas = anteriores + [item for item in fechamento if isinstance(item, dict)]
+    entradas = [_limpar_estrutura_selo(item) for item in entradas]
+    entradas = [item for item in entradas if isinstance(item, dict)]
+    _gravar_selos_sensores(raiz, ciclo, entradas, status="CONSOLIDADO")
+    return entradas
+
+
+def _montar_matriz_prova_duravel(
+    raiz: Path,
+    ciclo_txt: str,
+    manifesto: str,
+    selos_duraveis: Sequence[Mapping[str, Any]],
+    texto_fatos: str,
+) -> list[dict[str, Any]]:
+    rel_manifesto = f"docs/ciclos/ciclo-{ciclo_txt}/manifesto.md"
+    rel_selos = f"docs/ciclos/ciclo-{ciclo_txt}/{NOME_SELOS_SENSORES}"
+    rel_fatos = (
+        f"docs/ciclos/ciclo-{ciclo_txt}/fatos-confirmados-ciclo-{ciclo_txt}.md"
+    )
+    matriz: list[dict[str, Any]] = []
+    for linha in manifesto.splitlines():
+        casou = re.match(
+            r"^\|\s*([A-Z]{2,4}-\d{3})\s*\|\s*([^|]+?)\s*\|\s*`?([^`|]+?)`?\s*\|\s*([^|]+?)\s*\|\s*$",
+            linha,
+        )
+        if not casou:
+            continue
+        matriz.append(
+            {
+                "etapa": casou.group(1).strip(),
+                "prova": rel_manifesto,
+                "commit": casou.group(3).strip(),
+                "status": casou.group(4).strip(),
+            }
+        )
+    for item in selos_duraveis:
+        selo = str(item.get("selo") or item.get("nome") or "").strip()
+        if not selo:
+            continue
+        entrada: dict[str, Any] = {
+            "etapa": str(item.get("etapa") or ""),
+            "prova": rel_selos,
+            "selo": selo,
+            "status": str(item.get("status") or ""),
+        }
+        if item.get("metricas"):
+            entrada["metricas"] = dict(item.get("metricas") or {})
+        matriz.append(entrada)
+    ids_fatos: list[str] = []
+    for casou in re.finditer(r"\b[A-Z]{2,4}-\d{3}\b", texto_fatos or ""):
+        identificador = casou.group(0)
+        if identificador not in ids_fatos:
+            ids_fatos.append(identificador)
+    for identificador in ids_fatos:
+        matriz.append({"fato": identificador, "prova": rel_fatos})
+    vistos: set[str] = set()
+    unicos: list[dict[str, Any]] = []
+    for item in matriz:
+        chave = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        unicos.append(item)
+    return unicos
+
+
 def ler_dados_caderno(
     projeto: Union[str, Path],
     ciclo: Union[int, str],
@@ -175,7 +438,17 @@ def ler_dados_caderno(
         "etapas_total": etapas_total,
         "status_ciclo": "concluido" if etapas_total and etapas_concluidas == etapas_total else "em andamento",
     }
-    selos: list[str] = []
+    selos_documento = _ler_documento_selos_sensores(raiz, ciclo_txt)
+    selos_duraveis = (
+        [
+            dict(item)
+            for item in selos_documento.get("selos", [])
+            if isinstance(item, Mapping)
+        ]
+        if selos_documento
+        else []
+    )
+    selos: list[Any] = list(selos_duraveis)
     riscos = [
         linha.strip().lstrip("-* ").strip()
         for linha in _ler_texto(dir_ciclo / "riscos-residuais.md").splitlines()
@@ -185,10 +458,14 @@ def ler_dados_caderno(
     caminho_fatos = raiz / "docs" / "ciclos" / f"ciclo-{ciclo_txt}" / f"fatos-confirmados-ciclo-{ciclo_txt}.md"
     if not caminho_fatos.is_file():
         caminho_fatos = raiz / "docs" / "auditoria" / "consolidado" / f"fatos-confirmados-ciclo-{ciclo_txt}.md"
-    for linha in _ler_texto(caminho_fatos).splitlines():
+    texto_fatos = _ler_texto(caminho_fatos)
+    for linha in texto_fatos.splitlines():
         limpa = linha.strip().lstrip("-* ").strip()
         if limpa and not limpa.startswith("#"):
             incertezas.append(limpa)
+    matriz_prova = _montar_matriz_prova_duravel(
+        raiz, ciclo_txt, manifesto, selos_duraveis, texto_fatos
+    )
     dirs_evidencias = cfg.evidencias.diretorios or ("evidencias",)
     evidencias = [
         _relativo(dir_ciclo, caminho)
@@ -206,7 +483,7 @@ def ler_dados_caderno(
         "ciclo": ciclo_txt,
         "placar": placar,
         "selos": selos,
-        "matriz_prova": [],
+        "matriz_prova": matriz_prova,
         "incertezas_confirmadas": incertezas,
         "riscos_residuais": riscos,
         "evidencias": evidencias,

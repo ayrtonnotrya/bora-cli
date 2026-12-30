@@ -6,6 +6,7 @@ import argparse
 import fnmatch
 import hashlib
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from .airlock import (
     sanitizar_texto_airlock,
     verificar_residual_airlock,
 )
-from .caderno_html import gerar_caderno_html
+from .caderno_html import consolidar_selos_sensores, gerar_caderno_html
 from .caminhos import (
     CICLOS_DIR,
     CODIGO_TRAVA_CONCORRENTE,
@@ -646,7 +647,7 @@ def gerar_resumo_pr(
     if manifesto.is_file():
         texto = manifesto.read_text(encoding="utf-8", errors="replace")
         for linha in texto.splitlines():
-            if linha.startswith("- `") and "feat" in linha:
+            if re.match(r"^-\s+`?[0-9a-f]{7,40}`?\s+\S", linha.strip()):
                 linhas.append(linha)
             elif linha.startswith("| ") and "ETP-" not in linha and "concluida" in linha.lower():
                 linhas.append(linha)
@@ -1128,22 +1129,37 @@ def fechar(
         )
         fis.extend(ancora.get("fis") or ())
     dados = dict(dados_caderno or {})
-    selos = list(dados.get("selos") or [])
-    selos.extend(
-        [
-            {
-                "gravacao": "trava_epistemologica",
-                "status": trava.status,
-                "rebaixado": trava.rebaixado,
-            },
-            {
-                "gravacao": "verificacao_global",
-                "status": resultado_global.status,
-                "executado": resultado_global.executado,
-            },
-        ]
-    )
-    dados["selos"] = selos
+    selos_usuario = list(dados.get("selos") or [])
+    selos_fechamento = [
+        {
+            "gravacao": "trava_epistemologica",
+            "status": trava.status,
+            "rebaixado": trava.rebaixado,
+        },
+        {
+            "gravacao": "verificacao_global",
+            "status": resultado_global.status,
+            "executado": resultado_global.executado,
+        },
+    ]
+    try:
+        selos_duraveis = consolidar_selos_sensores(
+            raiz, ciclo, selos_extras=selos_fechamento
+        )
+    except (ErroAirlockResidual, OSError, ValueError) as exc:
+        return ResultadoFechamento(
+            ok=False,
+            status="BLOQUEADO_SELOS",
+            codigo=CODIGO_BLOQUEIO,
+            ciclo=ciclo_txt,
+            trava=trava,
+            erros=(
+                f"falha ao consolidar selos-sensores.json: {type(exc).__name__}",
+            ),
+            fis=tuple(dict.fromkeys(fis + (_fis_id("selos-sensores"),))),
+            timestamp_iso_local=timestamp,
+        )
+    dados["selos"] = selos_usuario + selos_duraveis
     dados.setdefault(
         "placar",
         {

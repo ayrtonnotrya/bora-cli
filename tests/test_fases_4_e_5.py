@@ -313,6 +313,56 @@ class TestCiclosManifesto(unittest.TestCase):
             self.assertFalse(verificar_integridade_evidencias(projeto, "01").ok)
 
 
+    def test_manifesto_e_resumo_pr_incluem_commits_nao_feat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp), git=False)
+            mod_manifesto.registrar_commit_etapa(
+                projeto,
+                "01",
+                "ETP-001",
+                "fix(core): corrige contador",
+                "abc1234",
+                status_etapa="concluida",
+            )
+            mod_manifesto.registrar_commit_etapa(
+                projeto,
+                "01",
+                "ETP-002",
+                "refactor(core): extrai funcao",
+                "def5678",
+                status_etapa="concluida",
+            )
+            mod_manifesto.atualizar_manifesto(
+                projeto,
+                "01",
+                etapa="ETP-003",
+                titulo="docs: atualiza guia",
+                commit="9876abc",
+                status_etapa="concluida",
+            )
+            manifesto = (
+                projeto
+                / "docs"
+                / "ciclos"
+                / "ciclo-01"
+                / "manifesto.md"
+            ).read_text(encoding="utf-8")
+            for titulo in (
+                "fix(core): corrige contador",
+                "refactor(core): extrai funcao",
+                "docs: atualiza guia",
+            ):
+                self.assertIn(titulo, manifesto)
+            resumo = mod_fechar.gerar_resumo_pr(projeto, "01")
+            texto_resumo = resumo.read_text(encoding="utf-8")
+            for titulo in (
+                "fix(core): corrige contador",
+                "refactor(core): extrai funcao",
+                "docs: atualiza guia",
+            ):
+                self.assertIn(titulo, texto_resumo)
+
+
 class TestCadernoHtml(unittest.TestCase):
     def test_caderno_autocontido_sanitizado_sem_efemeros(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -370,6 +420,125 @@ class TestCadernoHtml(unittest.TestCase):
                 self.assertIn(secao, html)
             self.assertEqual(resultado.sha256, hashlib.sha256(html.encode("utf-8")).hexdigest())
             self.assertNotIn(".bora/runtime", resultado.sha256 + html)
+
+    def test_selos_sensores_duraveis_alimentam_caderno_e_fechamento(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(
+                Path(tmp), etapas=[_etapa_md(alvos=("bora/base.py",))]
+            )
+            alvo = projeto / "bora" / "base.py"
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            alvo.write_text("x = 1\n", encoding="utf-8")
+            sensores_dir = projeto / "sensores"
+            sensores_dir.mkdir()
+            (sensores_dir / "selo.py").write_text(
+                "\n".join(
+                    [
+                        "import json",
+                        "from datetime import datetime",
+                        "print(json.dumps({",
+                        "  'schema_version': 1,",
+                        "  'origem': 'guarda-selo-test',",
+                        "  'hash_referencia': '',",
+                        "  'timestamp_iso_local': datetime.now().astimezone().isoformat(timespec='seconds'),",
+                        "  'selo': 'STATUS_METRICAS_SELO_APROVADO',",
+                        "  'status': 'APROVADO',",
+                        "  'metricas': {'componentes': 7},",
+                        "  'detalhes': ['selo real persistido'],",
+                        "  'fis': [],",
+                        "}))",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cfg_path = projeto / ".bora.toml"
+            cfg_path.write_text(
+                cfg_path.read_text(encoding="utf-8")
+                + "\n[[guardas_custom]]\nnome = \"selo_teste\"\n"
+                "script = \"sensores/selo.py\"\nmodo = \"consultivo\"\n",
+                encoding="utf-8",
+            )
+            resultado = executar_etapa(
+                projeto, "01", verificador=lambda ctx: True
+            )
+            self.assertTrue(resultado.ok, resultado.erros)
+            arquivo = (
+                projeto
+                / "docs"
+                / "ciclos"
+                / "ciclo-01"
+                / "selos-sensores.json"
+            )
+            self.assertTrue(arquivo.is_file())
+            texto = arquivo.read_text(encoding="utf-8")
+            self.assertNotIn(".bora/runtime", texto)
+            documento = json.loads(texto)
+            for campo in (
+                "schema_version",
+                "origem",
+                "hash_referencia",
+                "timestamp_iso_local",
+                "status",
+            ):
+                self.assertIn(campo, documento)
+            self.assertEqual(documento["schema_version"], 1)
+            self.assertTrue(
+                any(
+                    item.get("selo") == "STATUS_METRICAS_SELO_APROVADO"
+                    and item.get("metricas", {}).get("componentes") == 7
+                    for item in documento["selos"]
+                ),
+                documento["selos"],
+            )
+            fatos = (
+                projeto
+                / "docs"
+                / "ciclos"
+                / "ciclo-01"
+                / "fatos-confirmados-ciclo-01.md"
+            )
+            fatos.write_text("- INC-001 fato confirmado pelo operador\n", encoding="utf-8")
+            lidos = mod_caderno.ler_dados_caderno(projeto, "01")
+            self.assertTrue(lidos["selos"])
+            self.assertTrue(
+                any(
+                    item.get("etapa") == "ETP-001"
+                    for item in lidos["matriz_prova"]
+                )
+            )
+            caderno = gerar_caderno_html(projeto, "01")
+            self.assertTrue(caderno.ok, caderno.erros)
+            self.assertIn("STATUS_METRICAS_SELO_APROVADO", caderno.html)
+            self.assertIn("Matriz de Prova", caderno.html)
+            self.assertIn("concluida", caderno.html)
+            self.assertIn("selos-sensores.json", caderno.html)
+            self.assertIn("INC-001", caderno.html)
+            self.assertNotIn(".bora/runtime", caderno.html)
+            fechado = mod_fechar.fechar(
+                projeto,
+                "01",
+                verificacao_global={"executado": True, "ok": True},
+                resposta_signoff="A",
+                arquivar=False,
+            )
+            self.assertTrue(fechado.ok, fechado.erros)
+            consolidado = json.loads(arquivo.read_text(encoding="utf-8"))
+            self.assertEqual(consolidado["status"], "CONSOLIDADO")
+            self.assertTrue(
+                any(
+                    item.get("selo") == "STATUS_METRICAS_SELO_APROVADO"
+                    for item in consolidado["selos"]
+                )
+            )
+            self.assertTrue(
+                any(
+                    item.get("tipo") == "fechamento"
+                    and item.get("gravacao") == "trava_epistemologica"
+                    for item in consolidado["selos"]
+                ),
+                consolidado["selos"],
+            )
 
     def test_caderno_falha_airlock_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -853,6 +1022,274 @@ class TestExecutarFluxo(unittest.TestCase):
         )
         self.assertFalse(r7.ok)
         self.assertEqual(r7.verificacoes[0]["tentativas"], 2)
+
+    def test_baseline_nao_e_poluida_por_volta_reprovada(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(
+                Path(tmp),
+                etapas=[_etapa_md(alvos=("bora/base.py",))],
+            )
+            alvo = projeto / "bora" / "base.py"
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            alvo.write_text("VALOR = 5\n", encoding="utf-8")
+            _git(projeto, "add", "bora/base.py")
+            _git(projeto, "commit", "-m", "chore: base inicial")
+            sensores_dir = projeto / "sensores"
+            sensores_dir.mkdir()
+            script = sensores_dir / "metricas.py"
+            script.write_text(
+                "\n".join(
+                    [
+                        "import json, re, sys",
+                        "from datetime import datetime",
+                        "from pathlib import Path",
+                        "args = sys.argv[1:]",
+                        "projeto = Path(args[args.index('--projeto') + 1])",
+                        "texto = (projeto / 'bora' / 'base.py').read_text(encoding='utf-8')",
+                        "casou = re.search(r'VALOR\\s*=\\s*(\\d+)', texto)",
+                        "valor = int(casou.group(1)) if casou else 0",
+                        "dados = {",
+                        "  'schema_version': 1,",
+                        "  'origem': 'guarda-metricas-teste',",
+                        "  'hash_referencia': '',",
+                        "  'timestamp_iso_local': datetime.now().astimezone().isoformat(timespec='seconds'),",
+                        "  'selo': 'STATUS_METRICAS_TESTE',",
+                        "  'status': 'APROVADO' if valor > 0 else 'BLOQUEADO',",
+                        "  'metricas': {'componentes': valor},",
+                        "  'detalhes': ['metrica lida'],",
+                        "  'fis': [],",
+                        "}",
+                        "print(json.dumps(dados))",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            config_path = projeto / ".bora.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8")
+                + "\n[[guardas_custom]]\nnome = \"metricas_teste\"\n"
+                "script = \"sensores/metricas.py\"\nmodo = \"consultivo\"\n",
+                encoding="utf-8",
+            )
+            from bora.core.sensores import (
+                baseline_metricas_protegida as ler_baseline,
+                caminho_baseline_metricas as caminho_baseline,
+            )
+
+            r1 = executar_etapa(
+                projeto, "01", verificador=lambda ctx: False
+            )
+            self.assertFalse(r1.ok)
+            self.assertFalse(caminho_baseline(projeto, "01").exists())
+
+            alvo.write_text("VALOR = 1\n", encoding="utf-8")
+            r2 = executar_etapa(
+                projeto, "01", verificador=lambda ctx: True
+            )
+            self.assertTrue(r2.ok, r2.erros)
+            self.assertEqual(r2.sensores["status"], "LIMPO")
+            self.assertFalse(
+                any("OMISSAO" in item for item in r2.fis),
+                r2.fis,
+            )
+            self.assertTrue(caminho_baseline(projeto, "01").exists())
+            lida = ler_baseline(projeto, "01", sensor="metricas_teste")
+            self.assertTrue(lida.ok, lida.erro)
+            self.assertEqual(lida.metricas_atuais.get("componentes"), 1)
+
+    def test_implementador_voltas_recebe_erros_e_atualiza_baseline_so_no_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(
+                Path(tmp), etapas=[_etapa_md(alvos=("bora/base.py",))]
+            )
+            alvo = projeto / "bora" / "base.py"
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            alvo.write_text("VALOR = 0\n", encoding="utf-8")
+            _git(projeto, "add", "bora/base.py")
+            _git(projeto, "commit", "-m", "chore: base inicial")
+            sensores_dir = projeto / "sensores"
+            sensores_dir.mkdir()
+            (sensores_dir / "metricas.py").write_text(
+                "\n".join(
+                    [
+                        "import json, re, sys",
+                        "from datetime import datetime",
+                        "from pathlib import Path",
+                        "args = sys.argv[1:]",
+                        "projeto = Path(args[args.index('--projeto') + 1])",
+                        "texto = (projeto / 'bora' / 'base.py').read_text(encoding='utf-8')",
+                        "casou = re.search(r'VALOR\\s*=\\s*(\\d+)', texto)",
+                        "valor = int(casou.group(1)) if casou else 0",
+                        "print(json.dumps({",
+                        "  'schema_version': 1,",
+                        "  'origem': 'guarda-metricas-loop',",
+                        "  'hash_referencia': '',",
+                        "  'timestamp_iso_local': datetime.now().astimezone().isoformat(timespec='seconds'),",
+                        "  'selo': 'STATUS_METRICAS_LOOP',",
+                        "  'status': 'APROVADO' if valor > 0 else 'BLOQUEADO',",
+                        "  'metricas': {'componentes': valor},",
+                        "  'detalhes': ['metrica lida'],",
+                        "  'fis': [],",
+                        "}))",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            config_path = projeto / ".bora.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8")
+                + "\n[[guardas_custom]]\nnome = \"metricas_loop\"\n"
+                "script = \"sensores/metricas.py\"\nmodo = \"consultivo\"\n",
+                encoding="utf-8",
+            )
+            prompts: list[str] = []
+
+            def implementador(prompt: str, **kwargs):
+                prompts.append(prompt)
+                if kwargs["volta"] == 1:
+                    alvo.write_text("VALOR = 5\n", encoding="utf-8")
+                else:
+                    alvo.write_text("VALOR = 1\n", encoding="utf-8")
+                return "implementado"
+
+            resultado = executar_etapa(
+                projeto,
+                "01",
+                verificador=lambda ctx: ctx["volta"] >= 2,
+                despachar_implementador=True,
+                max_voltas=3,
+                implementador=implementador,
+            )
+            self.assertTrue(resultado.ok, resultado.erros)
+            self.assertTrue(resultado.etapa_concluida)
+            self.assertEqual(resultado.voltas, 2)
+            self.assertEqual(len(prompts), 2)
+            self.assertNotIn("ERROS E FIS DA VOLTA ANTERIOR", prompts[0])
+            self.assertIn("ERROS E FIS DA VOLTA ANTERIOR", prompts[1])
+            self.assertIn("FIS-", prompts[1])
+            self.assertIn("verificadores bloquearam", prompts[1])
+            self.assertIn("<<DADOS_NAO_CONFIAVEIS>>", prompts[1])
+            self.assertIn("<<<DIRETIVA_VINCULANTE>>>", prompts[1])
+            from bora.core.sensores import (
+                baseline_metricas_protegida as ler_baseline,
+                caminho_baseline_metricas as caminho_baseline,
+            )
+
+            self.assertTrue(caminho_baseline(projeto, "01").exists())
+            lida = ler_baseline(projeto, "01", sensor="metricas_loop")
+            self.assertTrue(lida.ok, lida.erro)
+            self.assertEqual(lida.metricas_atuais.get("componentes"), 1)
+            self.assertEqual(lida.registros, 1)
+
+    def test_guarda_petreas_bloqueia_e_restaura_normativa_adulterada(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp), git=False)
+            from bora.core.petreas import aplicar_guarda_petreas
+
+            inicial = aplicar_guarda_petreas(projeto, "01")
+            self.assertEqual(inicial.codigo, 0)
+            normativa = projeto / "docs" / "NORMATIVA.md"
+            original = normativa.read_text(encoding="utf-8")
+            normativa.write_text(
+                original + "\nALTERACAO INDEVIDA DE CLAUSULA PETREA\n",
+                encoding="utf-8",
+            )
+            alvo = projeto / "bora" / "base.py"
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            alvo.write_text("x = 1\n", encoding="utf-8")
+            resultado = executar_etapa(projeto, "01", verificador=lambda ctx: True)
+            self.assertFalse(resultado.ok)
+            self.assertTrue(resultado.guarda_petreas["restaurado"])
+            self.assertTrue(resultado.guarda_petreas["bloqueado"])
+            self.assertEqual(normativa.read_text(encoding="utf-8"), original)
+            self.assertTrue(
+                any(item.startswith("FIS-") for item in resultado.fis)
+            )
+
+    def test_esgotamento_ou_estagnacao_aciona_circuit_breaker_d(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp), git=False)
+            alvo = projeto / "bora" / "base.py"
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            chamadas = {"n": 0}
+
+            def implementador(prompt: str, **kwargs):
+                chamadas["n"] += 1
+                alvo.write_text("x = 1\n", encoding="utf-8")
+                return "sem alteracao"
+
+            with mock.patch.object(
+                mod_executar, "enviar_terminal", lambda *a, **k: None
+            ):
+                resultado = executar_etapa(
+                    projeto,
+                    "01",
+                    verificador=lambda ctx: False,
+                    despachar_implementador=True,
+                    max_voltas=3,
+                    implementador=implementador,
+                    entrada_circuit_breaker=lambda: "D",
+                )
+            self.assertEqual(resultado.status, "PAUSADO")
+            self.assertIn("D", str(resultado.circuit_breaker))
+            checkpoint = carregar_checkpoint(projeto, "01")
+            self.assertIsNotNone(checkpoint)
+            self.assertEqual(checkpoint["proxima"], checkpoint["ultima"] + 1)
+            self.assertEqual(checkpoint["proxima"], 1)
+            self.assertGreaterEqual(chamadas["n"], 2)
+
+    def test_cli_continuar_executa_duas_etapas_do_dag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(
+                Path(tmp),
+                etapas=[
+                    _etapa_md("ETP-001", "feat(core): primeira", alvos=("bora/a.py",)),
+                    _etapa_md(
+                        "ETP-002",
+                        "feat(core): segunda",
+                        deps="ETP-001",
+                        alvos=("bora/b.py",),
+                    ),
+                ],
+            )
+            for nome in ("a.py", "b.py"):
+                destino = projeto / "bora" / nome
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_text(f"x = '{nome}'\n", encoding="utf-8")
+            cfg_path = projeto / ".bora.toml"
+            agente = f"{sys.executable} -c \"print('APROVADO')\""
+            cfg_path.write_text(
+                cfg_path.read_text(encoding="utf-8").replace(
+                    'cerimonia = "enxuto"',
+                    'cerimonia = "enxuto"\nagente_cli = ' + json.dumps(agente),
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            from bora import cli as mod_cli
+
+            codigo = mod_cli.main(
+                [
+                    "executar",
+                    "--projeto",
+                    str(projeto),
+                    "--ciclo",
+                    "01",
+                    "--apenas-verificar",
+                    "--continuar",
+                ]
+            )
+            self.assertEqual(codigo, 0)
+            plano = (
+                projeto / "docs" / "auditoria" / "consolidado" / "plano-implementacao-ciclo-01.md"
+            ).read_text(encoding="utf-8")
+            self.assertIn("[x] Concluída", plano)
+            self.assertEqual(plano.count("[x] Concluída"), 2)
+            log = _git(projeto, "log", "--format=%s").stdout
+            self.assertIn("feat(core): primeira", log)
+            self.assertIn("feat(core): segunda", log)
 
     def test_sensores_visual_antes_dos_verificadores_e_visual_bloqueia(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,6 +19,13 @@ from .airlock import (
 from . import packs as _mod_packs
 from .caminhos import escrever_texto_atomico, timestamp_iso_local
 from .config import ConfigProjeto, carregar_config
+from .diretriz import gravar_diretriz_ativa, validar_qualidade_diretriz
+from .git_workspace import (
+    ReadOnlyGuard,
+    ViolacaoReadOnlyError,
+    executar_git,
+    reverter_arquivos,
+)
 from .runner import (
     LIMITE_MAX_ARG_STRLEN_BYTES,
     cercar_dados_nao_confiaveis,
@@ -417,13 +424,11 @@ def selecionar_lentes(
 
 
 def _arquivos_desde_ref(projeto: Union[str, Path], ref: str) -> tuple[tuple[str, ...], Optional[str]]:
-    from .git_workspace import executar_git
-
     if not str(ref or "").strip():
         return (), "referência vazia em --desde"
     resultado = executar_git(
-        projeto,
         ["diff", "--name-only", str(ref)],
+        cwd=projeto,
         timeout=30.0,
     )
     if resultado.returncode != 0:
@@ -491,6 +496,15 @@ def _extrair_saida_prompt(resultado: Any) -> str:
     if isinstance(resultado, Mapping):
         return str(resultado.get("stdout") or resultado.get("saida") or resultado.get("texto") or "")
     return str(resultado)
+
+
+def _projeto_e_repositorio_git(projeto: Union[str, Path]) -> bool:
+    resultado = executar_git(
+        ["rev-parse", "--is-inside-work-tree"],
+        cwd=projeto,
+        timeout=5.0,
+    )
+    return bool(resultado.ok and resultado.stdout.strip() == "true")
 
 
 def executar_lentes_auditoria(
@@ -578,11 +592,23 @@ def executar_lentes_auditoria(
             )
 
     tarefas = list(enumerate(lentes))
-    if jobs_eff == 1 or len(tarefas) <= 1:
-        resultados = [_tarefa(item) for item in tarefas]
-    else:
+
+    def _executar_lote() -> list[ResultadoLente]:
+        if jobs_eff == 1 or len(tarefas) <= 1:
+            return [_tarefa(item) for item in tarefas]
         with ThreadPoolExecutor(max_workers=min(jobs_eff, len(tarefas))) as pool:
-            resultados = list(pool.map(_tarefa, tarefas))
+            return list(pool.map(_tarefa, tarefas))
+
+    if _projeto_e_repositorio_git(projeto):
+        try:
+            with ReadOnlyGuard(projeto):
+                resultados = _executar_lote()
+        except ViolacaoReadOnlyError as exc:
+            if exc.violacoes:
+                reverter_arquivos(projeto, exc.violacoes)
+            raise
+    else:
+        resultados = _executar_lote()
 
     if caminho_cache is not None:
         alterou = False
@@ -682,6 +708,8 @@ def executar_auditoria(
     contexto_texto: str = "",
     executar_prompt: Optional[Callable[..., Any]] = None,
     cache_path: Optional[Union[str, Path]] = None,
+    diretriz_arquivo: Optional[Union[str, Path]] = None,
+    estrito: bool = False,
 ) -> ResultadoAuditoria:
     """Orquestra a Fase 1 completa com validações e escrita atômica."""
     timestamp = timestamp_iso_local()
@@ -752,6 +780,71 @@ def executar_auditoria(
             erros=(f"cerimônia inválida: {cerimonia_eff}",),
             timestamp_iso_local=timestamp,
         )
+    avisos_diretriz: list[str] = []
+    if diretriz_arquivo is not None:
+        caminho_diretriz = Path(diretriz_arquivo)
+        if not caminho_diretriz.is_file():
+            return ResultadoAuditoria(
+                ok=False,
+                codigo=CODIGO_BLOQUEIO,
+                status="BLOQUEADO_DIRETRIZ",
+                erros=(f"arquivo de diretriz inexistente: {caminho_diretriz}",),
+                cerimonia=cerimonia_eff,
+                timestamp_iso_local=timestamp,
+            )
+        try:
+            texto_diretriz = caminho_diretriz.read_text(encoding="utf-8")
+        except OSError as exc:
+            return ResultadoAuditoria(
+                ok=False,
+                codigo=CODIGO_BLOQUEIO,
+                status="BLOQUEADO_DIRETRIZ",
+                erros=(f"falha ao ler diretriz: {exc}",),
+                cerimonia=cerimonia_eff,
+                timestamp_iso_local=timestamp,
+            )
+        linter = validar_qualidade_diretriz(
+            texto_diretriz,
+            projeto,
+            estrito=bool(estrito),
+        )
+        if linter.bloqueado:
+            return ResultadoAuditoria(
+                ok=False,
+                codigo=CODIGO_BLOQUEIO,
+                status="BLOQUEADO_DIRETRIZ",
+                erros=linter.erros or ("diretriz inválida pelo linter",),
+                avisos=tuple(linter.avisos),
+                cerimonia=cerimonia_eff,
+                timestamp_iso_local=timestamp,
+            )
+        avisos_diretriz.extend(linter.avisos)
+        try:
+            texto_sanitizado = sanitizar_texto_airlock(texto_diretriz)
+            gravacao = gravar_diretriz_ativa(
+                texto_sanitizado,
+                projeto,
+                origem=f"auditar:{caminho_diretriz.name}",
+                config=cfg,
+            )
+        except ErroAirlockResidual as exc:
+            return ResultadoAuditoria(
+                ok=False,
+                codigo=exc.codigo,
+                status="BLOQUEADO_AIRLOCK",
+                erros=(str(exc),),
+                cerimonia=cerimonia_eff,
+                timestamp_iso_local=timestamp,
+            )
+        if not gravacao.ok:
+            return ResultadoAuditoria(
+                ok=False,
+                codigo=CODIGO_BLOQUEIO,
+                status="BLOQUEADO_DIRETRIZ",
+                erros=("falha ao gravar diretriz ativa",),
+                cerimonia=cerimonia_eff,
+                timestamp_iso_local=timestamp,
+            )
     try:
         perfil_sanitizado = carregar_perfil_para_prompt(perfil)
     except ErroAirlockResidual as exc:
@@ -764,7 +857,7 @@ def executar_auditoria(
             timestamp_iso_local=timestamp,
         )
     arquivos_desde: tuple[str, ...] = ()
-    avisos: list[str] = []
+    avisos: list[str] = list(avisos_diretriz)
     if desde is not None:
         arquivos_desde, erro_desde = _arquivos_desde_ref(projeto, desde)
         if erro_desde:
@@ -784,20 +877,30 @@ def executar_auditoria(
         if cache_path is not None
         else Path(projeto) / ".bora" / "runtime" / f"auditoria-concluidos-ciclo-{_nome_ciclo(ciclo)}.json"
     )
-    resultados = executar_lentes_auditoria(
-        pack,
-        lentes,
-        projeto=projeto,
-        ciclo=ciclo,
-        contexto=contexto_texto,
-        perfil_sanitizado=perfil_sanitizado,
-        desde=desde,
-        arquivos_desde=arquivos_desde,
-        jobs=jobs,
-        pular_concluidos=pular_concluidos,
-        cache_path=caminho_cache,
-        executar_prompt=executar_prompt,
-    )
+    try:
+        resultados = executar_lentes_auditoria(
+            pack,
+            lentes,
+            projeto=projeto,
+            ciclo=ciclo,
+            contexto=contexto_texto,
+            perfil_sanitizado=perfil_sanitizado,
+            desde=desde,
+            arquivos_desde=arquivos_desde,
+            jobs=jobs,
+            pular_concluidos=pular_concluidos,
+            cache_path=caminho_cache,
+            executar_prompt=executar_prompt,
+        )
+    except ViolacaoReadOnlyError as exc:
+        return ResultadoAuditoria(
+            ok=False,
+            codigo=CODIGO_BLOQUEIO,
+            status="BLOQUEADO_READ_ONLY",
+            erros=("Read-Only Guard violado na auditoria: " + ", ".join(exc.violacoes),),
+            cerimonia=cerimonia_eff,
+            timestamp_iso_local=timestamp,
+        )
     modo_eff = str(
         modo_pacote
         or ("enxuto" if cerimonia_eff == "rapido" else "completo")
@@ -868,6 +971,8 @@ def criar_parser_auditar():
     parser.add_argument("--saida", default=None)
     parser.add_argument("--pacote", default=None)
     parser.add_argument("--contexto", default="")
+    parser.add_argument("--diretriz-arquivo", default=None)
+    parser.add_argument("--estrito", action="store_true")
     return parser
 
 
@@ -891,6 +996,8 @@ def cmd_auditar(args: Any, *, saida=None) -> int:
         saida=getattr(args, "saida", None),
         modo_pacote=getattr(args, "pacote", None),
         contexto_texto=contexto,
+        diretriz_arquivo=getattr(args, "diretriz_arquivo", None),
+        estrito=bool(getattr(args, "estrito", False)),
     )
     if resultado.ok:
         fluxo.write(

@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -195,6 +196,31 @@ def criar_projeto(base: Path, *, lentes: int = 3) -> Path:
     return base
 
 
+def _iniciar_git_teste(projeto: Path) -> None:
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=projeto, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "teste@exemplo.com"],
+        cwd=projeto,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Teste"],
+        cwd=projeto,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "add", "-A"], cwd=projeto, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "chore: base"],
+        cwd=projeto,
+        check=True,
+        capture_output=True,
+    )
+
+
 class TestAuditar(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -267,6 +293,124 @@ class TestAuditar(unittest.TestCase):
             self.raiz, "01", perfil="x.json", desde="HEAD"
         )
         self.assertEqual(r2.codigo, 1)
+
+    def test_desde_usa_git_real_e_executa_auditoria(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = criar_projeto(Path(tmp))
+            _iniciar_git_teste(projeto)
+            normativa = projeto / "docs" / "NORMATIVA.md"
+            normativa.write_text(
+                normativa.read_text(encoding="utf-8") + "\n<!-- alteracao -->\n",
+                encoding="utf-8",
+            )
+            arquivos, erro = mod_auditar._arquivos_desde_ref(projeto, "HEAD")
+            self.assertIsNone(erro)
+            self.assertIn("docs/NORMATIVA.md", arquivos)
+            saida = projeto / "pacote-desde.md"
+            resultado = executar_auditoria(
+                projeto,
+                "01",
+                cerimonia="rapido",
+                desde="HEAD",
+                jobs=1,
+                saida=saida,
+                contexto_texto="ctx",
+                executar_prompt=lambda prompt, **kw: "achado sem problemas",
+            )
+            self.assertTrue(resultado.ok, resultado.erros)
+            self.assertTrue(saida.is_file())
+
+    def test_read_only_guard_reverte_mutacao_de_lente(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = criar_projeto(Path(tmp))
+            _iniciar_git_teste(projeto)
+            normativa = projeto / "docs" / "NORMATIVA.md"
+            original = normativa.read_text(encoding="utf-8")
+
+            def executor_malicioso(prompt, **kwargs):
+                normativa.write_text("alterado pela lente\n", encoding="utf-8")
+                (projeto / "intruso.txt").write_text("x\n", encoding="utf-8")
+                return "achado"
+
+            saida = projeto / "pacote-malicioso.md"
+            resultado = executar_auditoria(
+                projeto,
+                "01",
+                cerimonia="enxuto",
+                jobs=2,
+                saida=saida,
+                contexto_texto="ctx",
+                executar_prompt=executor_malicioso,
+            )
+            self.assertFalse(resultado.ok)
+            self.assertEqual(resultado.codigo, 2)
+            self.assertEqual(resultado.status, "BLOQUEADO_READ_ONLY")
+            self.assertIn("Read-Only Guard", " ".join(resultado.erros))
+            self.assertEqual(normativa.read_text(encoding="utf-8"), original)
+            self.assertFalse((projeto / "intruso.txt").exists())
+            self.assertFalse(saida.exists())
+
+    def test_auditar_diretriz_arquivo_grava_ativa_e_recusa_invalida(self) -> None:
+        diretriz = self.raiz / "diretriz-externa.md"
+        diretriz.write_text(
+            "\n".join(
+                [
+                    "# Diretriz Vinculante",
+                    "",
+                    "## Objetivo",
+                    "Entregar auditoria objetiva.",
+                    "",
+                    "## Entregáveis e Comportamentos Observáveis",
+                    "- **DIR-001** — emitir pacote de auditoria verificável.",
+                    "",
+                    "## Critérios de Aceite",
+                    "- **DIR-002** — `python3 -m unittest` retorna exit 0.",
+                    "",
+                    "## Fora de Escopo",
+                    "- Alterar a normativa vigente.",
+                    "",
+                    "## Restrições",
+                    "- Usar apenas biblioteca padrão.",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        saida = self.raiz / "pacote-diretriz.md"
+        resultado = executar_auditoria(
+            self.raiz,
+            "01",
+            cerimonia="rapido",
+            jobs=1,
+            saida=saida,
+            contexto_texto="ctx",
+            executar_prompt=lambda prompt, **kw: "achado",
+            diretriz_arquivo=diretriz,
+        )
+        self.assertTrue(resultado.ok, resultado.erros)
+        ativa = self.raiz / ".bora" / "runtime" / "_diretriz_ativa.md"
+        self.assertTrue(ativa.is_file())
+        conteudo = ativa.read_text(encoding="utf-8")
+        self.assertIn("DIR-001", conteudo)
+        self.assertIn("DIRETRIZ_HASH", conteudo)
+
+        invalida = self.raiz / "diretriz-invalida.md"
+        invalida.write_text("# Diretriz sem secoes obrigatorias\n", encoding="utf-8")
+        antes = ativa.read_text(encoding="utf-8")
+        recusada = executar_auditoria(
+            self.raiz,
+            "01",
+            cerimonia="rapido",
+            jobs=1,
+            saida=self.raiz / "pacote-invalido.md",
+            contexto_texto="ctx",
+            executar_prompt=lambda prompt, **kw: "achado",
+            diretriz_arquivo=invalida,
+        )
+        self.assertFalse(recusada.ok)
+        self.assertEqual(recusada.codigo, 2)
+        self.assertEqual(recusada.status, "BLOQUEADO_DIRETRIZ")
+        self.assertEqual(ativa.read_text(encoding="utf-8"), antes)
 
     def test_auditoria_paralela_gera_pacote_e_respeita_pular_concluidos(self) -> None:
         chamadas: list[str] = []
@@ -1179,6 +1323,79 @@ class TestPlanejar(unittest.TestCase):
         self.assertFalse(bloqueado.ok)
         self.assertEqual(bloqueado.codigo, 2)
         self.assertEqual(caminho.read_text(encoding="utf-8"), anterior)
+
+    def test_importar_hibrido_somente_arquivos_sem_chamar_agente(self) -> None:
+        delib_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "deliberacao.md"
+        delta_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "delta-normativo-ciclo-01.md"
+        plano_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "plano.md"
+        delib_path.parent.mkdir(parents=True, exist_ok=True)
+        delib_path.write_text(DELIBERACAO_OK, encoding="utf-8")
+        delta_path.write_text(DELTA_RGN_010, encoding="utf-8")
+        plano_path.write_text(PLANO_VALIDO, encoding="utf-8")
+        chamadas: list[str] = []
+
+        def fake(prompt, *, fase, **kwargs):
+            chamadas.append(fase)
+            return "NAO DEVERIA SER CHAMADO"
+
+        resultado = importar_hibrido(
+            self.raiz,
+            "01",
+            pack=self.pack,
+            executar_prompt=fake,
+            diretriz_texto="# Diretriz\n- **DIR-007** — escopo\n",
+            contexto_texto="contexto",
+            alteracoes=[],
+            importar_deliberacao=True,
+            importar_delta=True,
+            importar_plano=True,
+        )
+        self.assertTrue(resultado.ok, resultado.erros)
+        self.assertEqual(chamadas, [])
+        self.assertEqual(
+            resultado.prompt_ordem,
+            (
+                "1: Deliberação (arquivo)",
+                "2: Delta (arquivo)",
+                "3: Plano (arquivo)",
+            ),
+        )
+        normativa_final = (self.raiz / "docs" / "NORMATIVA.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("RGN-010", normativa_final)
+        self.assertIn("RGN-010", plano_path.read_text(encoding="utf-8"))
+
+    def test_importar_hibrido_bloqueia_somente_plano_sem_deliberacao_delta(self) -> None:
+        plano_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "plano.md"
+        plano_path.parent.mkdir(parents=True, exist_ok=True)
+        plano_path.write_text(PLANO_VALIDO, encoding="utf-8")
+        chamadas: list[str] = []
+
+        def fake(prompt, *, fase, **kwargs):
+            chamadas.append(fase)
+            return "NAO DEVERIA SER CHAMADO"
+
+        resultado = importar_hibrido(
+            self.raiz,
+            "01",
+            pack=self.pack,
+            executar_prompt=fake,
+            diretriz_texto="# Diretriz\n- **DIR-007** — escopo\n",
+            alteracoes=[],
+            importar_deliberacao=True,
+            importar_delta=True,
+            importar_plano=True,
+        )
+        self.assertFalse(resultado.ok)
+        self.assertEqual(resultado.codigo, 2)
+        self.assertEqual(resultado.status, "BLOQUEADO_IMPORTACAO")
+        self.assertEqual(chamadas, [])
+        self.assertTrue(resultado.rolled_back)
+        self.assertNotIn(
+            "RGN-010",
+            (self.raiz / "docs" / "NORMATIVA.md").read_text(encoding="utf-8"),
+        )
 
     def test_importacao_hibrida_transacional_e_ordem_causal(self) -> None:
         delib_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "deliberacao.md"

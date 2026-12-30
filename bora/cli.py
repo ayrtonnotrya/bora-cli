@@ -467,6 +467,10 @@ def _despachar(args: argparse.Namespace) -> int:
         if comando == "planejar":
             return mod_planejar.cmd_planejar(args)
         if comando == "executar":
+            cfg_exec = carregar_config(getattr(args, "projeto", "."))
+            despachar = bool(
+                str(cfg_exec.dominio.agente_cli or "").strip()
+            ) and not bool(getattr(args, "apenas_verificar", False))
             resultado = mod_executar.executar_etapa(
                 projeto=getattr(args, "projeto", "."),
                 ciclo=getattr(args, "ciclo", "01"),
@@ -478,6 +482,9 @@ def _despachar(args: argparse.Namespace) -> int:
                 dry_run=bool(getattr(args, "dry_run", False)),
                 commit=not bool(getattr(args, "sem_commit", False)),
                 reconciliar=not bool(getattr(args, "sem_reconciliar", False)),
+                despachar_implementador=despachar,
+                max_voltas=int(getattr(args, "max_voltas", 3) or 3),
+                continuar=bool(getattr(args, "continuar", False)),
             )
             sys.stdout.write(f"{resultado.status} (codigo {resultado.codigo})\n")
             for erro in resultado.erros:

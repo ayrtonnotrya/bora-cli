@@ -8,7 +8,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
@@ -26,6 +26,7 @@ from .caminhos import (
     timestamp_iso_local,
     travar_arquivo_exclusivo,
 )
+from .caderno_html import registrar_selos_sensores_etapa
 from .ciclos_manifesto import (
     parse_manifesto,
     registrar_commit_etapa,
@@ -52,11 +53,19 @@ from .notificador import (
     enviar_terminal,
     interpretar_resposta_decisor,
 )
+from .petreas import (
+    aplicar_guarda_petreas,
+    caminho_cadeia_petreas,
+    caminho_snapshot_petreas,
+)
 from .runner import (
+    cercar_dados_nao_confiaveis,
+    cercar_diretiva_operador,
     executar_agente_cli,
     executar_comando_monitorado,
 )
 from .sensores import (
+    baseline_metricas_protegida,
     executar_sensores_volta,
     guarda_config_bora_toml,
     guarda_imutabilidade_evidencias,
@@ -78,6 +87,7 @@ CERIMONIAS_VALIDAS = ("rapido", "enxuto", "completo")
 MAX_TENTATIVAS_INFRA = 2  # 1 tentativa + 1 retry automático
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+PROMPT_IMPLEMENTADOR = PROMPTS_DIR / "execucao" / "01-implementador.md"
 PROMPT_VERIFICADOR = PROMPTS_DIR / "execucao" / "02-verificador.md"
 
 _RE_HEADING_ETAPA = re.compile(
@@ -258,9 +268,13 @@ class ResultadoExecucaoEtapa:
     verificadores: Optional[Mapping[str, Any]] = None
     estagnacao: Optional[Mapping[str, Any]] = None
     reverter: Optional[Mapping[str, Any]] = None
+    guarda_petreas: Optional[Mapping[str, Any]] = None
     plano_path: Optional[Path] = None
     erros: tuple[str, ...] = ()
     fis: tuple[str, ...] = ()
+    voltas: int = 1
+    circuit_breaker: Optional[Mapping[str, Any]] = None
+    etapas_executadas: tuple[str, ...] = ()
     timestamp_iso_local: str = ""
 
     def __bool__(self) -> bool:
@@ -298,9 +312,17 @@ class ResultadoExecucaoEtapa:
             ),
             "estagnacao": dict(self.estagnacao) if self.estagnacao else None,
             "reverter": dict(self.reverter) if self.reverter else None,
+            "guarda_petreas": (
+                dict(self.guarda_petreas) if self.guarda_petreas else None
+            ),
             "plano_path": str(self.plano_path) if self.plano_path else None,
             "erros": list(self.erros),
             "fis": list(self.fis),
+            "voltas": self.voltas,
+            "circuit_breaker": (
+                dict(self.circuit_breaker) if self.circuit_breaker else None
+            ),
+            "etapas_executadas": list(self.etapas_executadas),
             "timestamp_iso_local": self.timestamp_iso_local,
         }
 
@@ -1451,7 +1473,39 @@ def _executar_visual_etapa(
     )
 
 
-def executar_etapa(
+def _atualizar_baseline_sensores(
+    raiz: Path,
+    ciclo: Union[int, str],
+    res_sensores: Optional[Any],
+) -> tuple[list[str], list[str]]:
+    if res_sensores is None:
+        return [], []
+    erros: list[str] = []
+    fis: list[str] = []
+    for item in getattr(res_sensores, "resultados", ()) or ():
+        metricas = getattr(item, "metricas", None) or {}
+        if not metricas:
+            continue
+        resultado = baseline_metricas_protegida(
+            raiz,
+            ciclo,
+            dict(metricas),
+            sensor=str(getattr(item, "nome", "") or ""),
+            atualizar=True,
+        )
+        if resultado.bloqueado:
+            erros.append(
+                resultado.erro
+                or f"baseline de métricas bloqueada para {getattr(item, 'nome', '')}"
+            )
+            fis.extend(
+                resultado.fis
+                or (_fis_id(f"baseline:{getattr(item, 'nome', '')}"),)
+            )
+    return erros, fis
+
+
+def _executar_etapa_unica(
     projeto: Union[str, Path] = ".",
     ciclo: Union[int, str] = "01",
     etapa: Optional[str] = None,
@@ -1616,7 +1670,7 @@ def executar_etapa(
                 estrito=False,
                 usar_cache=False,
                 executar_guardas=True,
-                atualizar_baseline=True,
+                atualizar_baseline=False,
                 verificar_baseline=True,
                 proteger_config=True,
                 exigir_manifesto_evidencias=any(
@@ -1731,6 +1785,38 @@ def executar_etapa(
                 str(item)
                 for item in reverter_extra.get("detalhes", [])
             )
+        try:
+            guarda_res = aplicar_guarda_petreas(raiz, ciclo)
+            guarda_petreas_info = {
+                "codigo": guarda_res.codigo,
+                "bloqueado": guarda_res.bloqueado,
+                "restaurado": guarda_res.restaurado,
+                "divergencias": list(guarda_res.divergencias),
+                "motivo": guarda_res.motivo,
+                "snapshot_head": guarda_res.snapshot_head,
+            }
+            if guarda_res.bloqueado or guarda_res.codigo != 0:
+                erros.append(
+                    "Guarda pétrea bloqueou a etapa: "
+                    + (guarda_res.motivo or "divergência em Cláusula Pétrea")
+                )
+                fis.append(
+                    _fis_id(
+                        "guarda-petreas:"
+                        + ",".join(guarda_res.divergencias or ("divergencia",))
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            guarda_petreas_info = {
+                "codigo": CODIGO_BLOQUEIO,
+                "bloqueado": True,
+                "restaurado": False,
+                "divergencias": [],
+                "motivo": f"{type(exc).__name__}: {exc}",
+                "snapshot_head": None,
+            }
+            erros.append("falha ao aplicar guarda pétrea")
+            fis.append(_fis_id(f"guarda-petreas-exc:{type(exc).__name__}"))
         comandos_txt = comandos or json.dumps(
             registros_cmd, ensure_ascii=False, sort_keys=True, default=str
         )
@@ -1762,6 +1848,7 @@ def executar_etapa(
             "verificadores": res_verif.to_dict(),
             "estagnacao": estagnacao,
             "reverter": reverter_info,
+            "guarda_petreas": guarda_petreas_info,
             "plano_path": plano_path,
             "erros": tuple(dict.fromkeys(erros)),
             "fis": tuple(dict.fromkeys(fis)),
@@ -1824,6 +1911,20 @@ def executar_etapa(
                     "fis": tuple(dict.fromkeys(fis)),
                 }
             )
+        erros_baseline, fis_baseline = _atualizar_baseline_sensores(
+            raiz, ciclo, res_sensores
+        )
+        erros.extend(erros_baseline)
+        fis.extend(fis_baseline)
+        try:
+            registrar_selos_sensores_etapa(
+                raiz, ciclo, etapa_alvo.id, res_sensores
+            )
+        except (ErroAirlockResidual, OSError, ValueError) as exc:
+            erros.append(
+                f"falha ao gravar selos-sensores.json: {type(exc).__name__}"
+            )
+            fis.append(_fis_id(f"selos-sensores:{type(exc).__name__}"))
         # commit atômico ocorre ANTES de marcar status no plano
         status_atualizado = atualizar_status_etapa_plano(
             plano_path, etapa_alvo.id, True
@@ -1855,6 +1956,531 @@ def executar_etapa(
         )
 
 
+def _ler_prompt_implementador() -> str:
+    texto = _ler_texto(PROMPT_IMPLEMENTADOR)
+    if texto.strip():
+        return texto
+    return (
+        "# IMPLEMENTADOR (FASE 4)\n\n"
+        "Implemente exatamente o escopo da etapa, sem alterar protegidos, "
+        "e informe o resumo e os testes executados.\n"
+    )
+
+
+def _criterios_da_etapa(bloco: str) -> str:
+    casou = re.search(
+        r"\*\*Crit[eé]rio de Aceite[^\n]*\*\*\s*:?\s*(.*?)(?=\n-\s*\*\*|\Z)",
+        bloco or "",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return (casou.group(1).strip() if casou else "").strip()
+
+
+def _contexto_etapa_prompt(
+    raiz: Path,
+    ciclo: Union[int, str],
+    etapa: Optional[str],
+    caminho_plano: Optional[Union[str, Path]] = None,
+) -> Optional[tuple[EtapaPlano, int, Path]]:
+    plano = (
+        Path(caminho_plano)
+        if caminho_plano is not None
+        else caminho_plano_padrao(raiz, ciclo)
+    )
+    texto = _ler_texto(plano)
+    etapas = parse_etapas_plano(texto)
+    alvo: Optional[EtapaPlano] = None
+    if etapa is not None:
+        alvo = next((item for item in etapas if item.id == etapa), None)
+    else:
+        for item in etapas:
+            if item.concluida:
+                continue
+            pendentes = [
+                dep
+                for dep in item.dependencias
+                if not any(outra.id == dep and outra.concluida for outra in etapas)
+            ]
+            if not pendentes:
+                alvo = item
+                break
+    if alvo is None:
+        return None
+    indice = next(
+        (i for i, item in enumerate(etapas) if item.id == alvo.id), 0
+    )
+    return alvo, indice, plano
+
+
+def _montar_prompt_implementador(
+    raiz: Path,
+    alvo: EtapaPlano,
+    *,
+    caminho_diretriz: Optional[Union[str, Path]] = None,
+    volta: int = 1,
+    erros_anteriores: Sequence[str] = (),
+    fis_anteriores: Sequence[str] = (),
+) -> str:
+    partes = [_ler_prompt_implementador().rstrip()]
+    caminho_dir = (
+        Path(caminho_diretriz)
+        if caminho_diretriz is not None
+        else raiz / ".bora" / "runtime" / "_diretriz_ativa.md"
+    )
+    diretriz = _ler_texto(caminho_dir)
+    if diretriz.strip():
+        partes.extend(
+            [
+                "",
+                "[DIRETIVA VINCULANTE DO OPERADOR]",
+                cercar_diretiva_operador(diretriz),
+            ]
+        )
+    escopo = {
+        "etapa": alvo.id,
+        "titulo": alvo.titulo,
+        "dependencias": list(alvo.dependencias),
+        "alvos_permitidos": list(alvo.alvos),
+        "criterios_aceite": _criterios_da_etapa(alvo.bloco),
+        "volta": volta,
+    }
+    partes.extend(
+        [
+            "",
+            "[ESCOPO DA ETAPA]",
+            cercar_dados_nao_confiaveis(
+                json.dumps(escopo, ensure_ascii=False, indent=2, default=str)
+            ),
+        ]
+    )
+    if erros_anteriores or fis_anteriores:
+        historico = {
+            "volta_anterior": max(1, int(volta) - 1),
+            "erros": [sanitizar_texto_airlock(str(item)) for item in erros_anteriores],
+            "fis": [str(item) for item in fis_anteriores],
+        }
+        partes.extend(
+            [
+                "",
+                "[ERROS E FIS DA VOLTA ANTERIOR]",
+                cercar_dados_nao_confiaveis(
+                    json.dumps(historico, ensure_ascii=False, indent=2, default=str)
+                ),
+            ]
+        )
+    return "\n".join(partes).rstrip() + "\n"
+
+
+def _interpretar_retorno_implementador(valor: Any) -> tuple[bool, str]:
+    if valor is None:
+        return True, ""
+    if isinstance(valor, bool):
+        return valor, "" if valor else "implementador reprovou a execução"
+    if isinstance(valor, str):
+        return True, valor
+    if isinstance(valor, Mapping):
+        if valor.get("ok") is False:
+            return False, str(
+                valor.get("erro") or valor.get("motivo") or valor.get("status") or "falha"
+            )
+        texto = valor.get("stdout") or valor.get("texto") or valor.get("saida") or ""
+        return True, str(texto)
+    ok = getattr(valor, "ok", True)
+    if not ok:
+        return False, str(
+            getattr(valor, "erro", None)
+            or getattr(valor, "status", "")
+            or "falha no implementador"
+        )
+    return True, str(getattr(valor, "stdout", "") or "")
+
+
+def _despachar_implementador_volta(
+    raiz: Path,
+    ciclo: Union[int, str],
+    cfg: ConfigProjeto,
+    alvo: EtapaPlano,
+    prompt: str,
+    *,
+    volta: int,
+    implementador: Optional[Callable[..., Any]],
+    erros_anteriores: Sequence[str],
+    fis_anteriores: Sequence[str],
+    caminho_diretriz: Optional[Union[str, Path]],
+) -> tuple[bool, str]:
+    if implementador is not None:
+        try:
+            bruto = implementador(
+                prompt,
+                fase="execucao:implementador",
+                prompt_path=PROMPT_IMPLEMENTADOR,
+                projeto=raiz,
+                ciclo=_nome_ciclo(ciclo),
+                etapa=alvo.id,
+                volta=volta,
+                alvos=list(alvo.alvos),
+                erros_anteriores=list(erros_anteriores),
+                fis_anteriores=list(fis_anteriores),
+                caminho_diretriz=caminho_diretriz,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return False, f"{type(exc).__name__}: {exc}"
+        return _interpretar_retorno_implementador(bruto)
+    resultado = executar_agente_cli(
+        prompt=prompt,
+        projeto=raiz,
+        config=cfg,
+        ciclo=_nome_ciclo(ciclo),
+        etapa=alvo.id,
+        volta=volta,
+        slug="implementador",
+    )
+    if not getattr(resultado, "ok", False):
+        return False, str(
+            getattr(resultado, "erro", None)
+            or getattr(resultado, "status", "falha no agente")
+        )
+    return True, str(getattr(resultado, "stdout", "") or "")
+
+
+def _acionar_circuit_breaker_etapa(
+    raiz: Path,
+    ciclo: Union[int, str],
+    ultimo: ResultadoExecucaoEtapa,
+    *,
+    etapa_id: str,
+    plano: Optional[Path],
+    indice_etapa: int,
+    voltas: int,
+    entrada: Optional[Callable[[], str]],
+) -> ResultadoExecucaoEtapa:
+    erros = list(ultimo.erros)
+    fis = list(ultimo.fis)
+    pergunta = (
+        f"Circuit Breaker — etapa {etapa_id} bloqueada/ciclo {_nome_ciclo(ciclo)}. "
+        f"Voltas: {voltas}.\n"
+        "Erros: "
+        + ("; ".join(erros) if erros else "nenhum")
+        + "\nFIS: "
+        + (", ".join(fis) if fis else "nenhum")
+        + "\nEscolha [A] aceitar, [B] justificar, [C] ajustar bloco, "
+        "[D] pausar ou [F] falso positivo: "
+    )
+    cb = executar_circuit_breaker(
+        raiz,
+        ciclo,
+        pergunta,
+        etapa=etapa_id,
+        caminho_plano=plano,
+        indice_etapa=indice_etapa,
+        entrada=entrada,
+    )
+    mapa_status = {
+        "A": "CONTINUAR_POR_CIRCUIT_BREAKER",
+        "B": "CONTINUAR_COM_JUSTIFICATIVA",
+        "C": "BLOCO_ATUALIZADO",
+        "D": "PAUSADO",
+        "F": "FALSO_POSITIVO_DISPENSADO",
+    }
+    status = (
+        mapa_status.get(cb.decisao, "CIRCUIT_BREAKER_INVALIDO")
+        if cb.ok
+        else "CIRCUIT_BREAKER_INVALIDO"
+    )
+    ok_final = bool(cb.ok and cb.decisao != "D")
+    if cb.decisao == "D" and cb.justificativa:
+        erros.append(f"circuit breaker pausou: {cb.justificativa}")
+    fis.extend(cb.fis or ())
+    return replace(
+        ultimo,
+        ok=ok_final,
+        status=status,
+        codigo=cb.codigo if cb.ok else CODIGO_BLOQUEIO,
+        erros=tuple(dict.fromkeys(erros)),
+        fis=tuple(dict.fromkeys(fis)),
+        voltas=voltas,
+        circuit_breaker=cb.to_dict(),
+    )
+
+
+def _garantir_baseline_petreas(raiz: Path, ciclo: Union[int, str]) -> None:
+    if caminho_snapshot_petreas(raiz, ciclo).exists() or caminho_cadeia_petreas(
+        raiz, ciclo
+    ).exists():
+        return
+    try:
+        aplicar_guarda_petreas(raiz, ciclo)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_STATUS_ETAPA_NAO_RETENTAVEIS = {
+    "TRAVA_CONCORRENTE",
+    "BLOQUEADO_CONFIG",
+    "PRE_REQUISITOS_BLOQUEADOS",
+    "SEM_ETAPAS_PENDENTES",
+    "PACK_INVALIDO",
+    "CERIMONIA_INVALIDA",
+    "SIMULADO",
+    "APROVADA_SEM_COMMIT",
+    "SEM_ALTERACOES_NOS_ALVOS",
+}
+
+
+def _executar_etapa_voltas(
+    projeto: Union[str, Path] = ".",
+    ciclo: Union[int, str] = "01",
+    etapa: Optional[str] = None,
+    *,
+    config: Optional[ConfigProjeto] = None,
+    pack: Optional[PackCarregado] = None,
+    pack_nome: Optional[str] = None,
+    caminho_plano: Optional[Union[str, Path]] = None,
+    caminho_gate: Optional[Union[str, Path]] = None,
+    caminho_diretriz: Optional[Union[str, Path]] = None,
+    verificador: Optional[Callable[[Mapping[str, Any]], Any]] = None,
+    resumo: str = "",
+    comandos: str = "",
+    repetir: Optional[int] = None,
+    cerimonia: Optional[str] = None,
+    commit: bool = True,
+    dry_run: bool = False,
+    reconciliar: bool = True,
+    timeout_s: Optional[float] = None,
+    despachar_implementador: bool = False,
+    max_voltas: int = 1,
+    implementador: Optional[Callable[..., Any]] = None,
+    entrada_circuit_breaker: Optional[Callable[[], str]] = None,
+) -> ResultadoExecucaoEtapa:
+    if not despachar_implementador:
+        return _executar_etapa_unica(
+            projeto=projeto,
+            ciclo=ciclo,
+            etapa=etapa,
+            config=config,
+            pack=pack,
+            pack_nome=pack_nome,
+            caminho_plano=caminho_plano,
+            caminho_gate=caminho_gate,
+            caminho_diretriz=caminho_diretriz,
+            verificador=verificador,
+            resumo=resumo,
+            comandos=comandos,
+            repetir=repetir,
+            cerimonia=cerimonia,
+            commit=commit,
+            dry_run=dry_run,
+            reconciliar=reconciliar,
+            timeout_s=timeout_s,
+            entrada_circuit_breaker=entrada_circuit_breaker,
+        )
+    raiz = Path(projeto).resolve()
+    ciclo_txt = _nome_ciclo(ciclo)
+    cfg = config if config is not None else carregar_config(raiz)
+    contexto = _contexto_etapa_prompt(raiz, ciclo, etapa, caminho_plano)
+    if contexto is None:
+        return _executar_etapa_unica(
+            projeto=projeto,
+            ciclo=ciclo,
+            etapa=etapa,
+            config=cfg,
+            pack=pack,
+            pack_nome=pack_nome,
+            caminho_plano=caminho_plano,
+            caminho_gate=caminho_gate,
+            caminho_diretriz=caminho_diretriz,
+            verificador=verificador,
+            resumo=resumo,
+            comandos=comandos,
+            repetir=repetir,
+            cerimonia=cerimonia,
+            commit=commit,
+            dry_run=dry_run,
+            reconciliar=reconciliar,
+            timeout_s=timeout_s,
+            entrada_circuit_breaker=entrada_circuit_breaker,
+        )
+    alvo, indice, plano = contexto
+    _garantir_baseline_petreas(raiz, ciclo)
+    total_voltas = max(1, int(max_voltas or 1))
+    erros_anteriores: list[str] = []
+    fis_anteriores: list[str] = []
+    ultimo: Optional[ResultadoExecucaoEtapa] = None
+    voltas_executadas = 0
+    for numero_volta in range(1, total_voltas + 1):
+        voltas_executadas = numero_volta
+        prompt = _montar_prompt_implementador(
+            raiz,
+            alvo,
+            caminho_diretriz=caminho_diretriz,
+            volta=numero_volta,
+            erros_anteriores=erros_anteriores,
+            fis_anteriores=fis_anteriores,
+        )
+        ok_desp, detalhe = _despachar_implementador_volta(
+            raiz,
+            ciclo,
+            cfg,
+            alvo,
+            prompt,
+            volta=numero_volta,
+            implementador=implementador,
+            erros_anteriores=erros_anteriores,
+            fis_anteriores=fis_anteriores,
+            caminho_diretriz=caminho_diretriz,
+        )
+        if not ok_desp:
+            erros_anteriores.append(
+                f"implementador falhou na volta {numero_volta}: {detalhe}"
+            )
+            fis_anteriores.append(
+                _fis_id(f"implementador:{alvo.id}:{numero_volta}:{detalhe[:80]}")
+            )
+            ultimo = ResultadoExecucaoEtapa(
+                ok=False,
+                status="IMPLEMENTADOR_FALHOU",
+                codigo=CODIGO_BLOQUEIO,
+                ciclo=ciclo_txt,
+                etapa=alvo.id,
+                titulo=alvo.titulo,
+                plano_path=plano,
+                erros=tuple(dict.fromkeys(erros_anteriores)),
+                fis=tuple(dict.fromkeys(fis_anteriores)),
+                voltas=numero_volta,
+                timestamp_iso_local=timestamp_iso_local(),
+            )
+            continue
+        resultado = _executar_etapa_unica(
+            projeto=projeto,
+            ciclo=ciclo,
+            etapa=alvo.id,
+            config=cfg,
+            pack=pack,
+            pack_nome=pack_nome,
+            caminho_plano=caminho_plano,
+            caminho_gate=caminho_gate,
+            caminho_diretriz=caminho_diretriz,
+            verificador=verificador,
+            resumo=resumo,
+            comandos=comandos,
+            repetir=repetir,
+            cerimonia=cerimonia,
+            commit=commit,
+            dry_run=dry_run,
+            reconciliar=reconciliar,
+            timeout_s=timeout_s,
+            entrada_circuit_breaker=entrada_circuit_breaker,
+            volta=numero_volta,
+        )
+        ultimo = replace(resultado, voltas=numero_volta)
+        if resultado.ok and resultado.etapa_concluida:
+            return replace(resultado, voltas=numero_volta)
+        if (
+            resultado.status in _STATUS_ETAPA_NAO_RETENTAVEIS
+            or resultado.status.startswith("COMMIT_")
+        ):
+            return replace(resultado, voltas=numero_volta)
+        if resultado.estagnacao and resultado.estagnacao.get("estagnado"):
+            break
+        erros_anteriores = list(resultado.erros)
+        fis_anteriores = list(resultado.fis)
+    assert ultimo is not None
+    return _acionar_circuit_breaker_etapa(
+        raiz,
+        ciclo,
+        ultimo,
+        etapa_id=alvo.id,
+        plano=plano,
+        indice_etapa=indice,
+        voltas=voltas_executadas,
+        entrada=entrada_circuit_breaker,
+    )
+
+
+def executar_etapa(
+    projeto: Union[str, Path] = ".",
+    ciclo: Union[int, str] = "01",
+    etapa: Optional[str] = None,
+    *,
+    config: Optional[ConfigProjeto] = None,
+    pack: Optional[PackCarregado] = None,
+    pack_nome: Optional[str] = None,
+    caminho_plano: Optional[Union[str, Path]] = None,
+    caminho_gate: Optional[Union[str, Path]] = None,
+    caminho_diretriz: Optional[Union[str, Path]] = None,
+    verificador: Optional[Callable[[Mapping[str, Any]], Any]] = None,
+    resumo: str = "",
+    comandos: str = "",
+    repetir: Optional[int] = None,
+    cerimonia: Optional[str] = None,
+    commit: bool = True,
+    dry_run: bool = False,
+    reconciliar: bool = True,
+    timeout_s: Optional[float] = None,
+    volta: int = 1,
+    entrada_circuit_breaker: Optional[Callable[[], str]] = None,
+    despachar_implementador: bool = False,
+    max_voltas: int = 1,
+    implementador: Optional[Callable[..., Any]] = None,
+    continuar: bool = False,
+) -> ResultadoExecucaoEtapa:
+    """Executa etapa; por padrão mantém o fluxo histórico sobre o disco."""
+    opcoes: dict[str, Any] = dict(
+        config=config,
+        pack=pack,
+        pack_nome=pack_nome,
+        caminho_plano=caminho_plano,
+        caminho_gate=caminho_gate,
+        caminho_diretriz=caminho_diretriz,
+        verificador=verificador,
+        resumo=resumo,
+        comandos=comandos,
+        repetir=repetir,
+        cerimonia=cerimonia,
+        commit=commit,
+        dry_run=dry_run,
+        reconciliar=reconciliar,
+        timeout_s=timeout_s,
+        entrada_circuit_breaker=entrada_circuit_breaker,
+        despachar_implementador=despachar_implementador,
+        max_voltas=max_voltas,
+        implementador=implementador,
+    )
+    if not continuar:
+        resultado = _executar_etapa_voltas(
+            projeto=projeto, ciclo=ciclo, etapa=etapa, **opcoes
+        )
+        feitas = (
+            (resultado.etapa,)
+            if resultado.etapa_concluida and resultado.etapa
+            else ()
+        )
+        return replace(resultado, etapas_executadas=feitas)
+    feitas: list[str] = []
+    ultimo: Optional[ResultadoExecucaoEtapa] = None
+    etapa_atual = etapa
+    for _ in range(1000):
+        resultado = _executar_etapa_voltas(
+            projeto=projeto,
+            ciclo=ciclo,
+            etapa=etapa_atual,
+            **opcoes,
+        )
+        etapa_atual = None
+        if resultado.status == "SEM_ETAPAS_PENDENTES":
+            if ultimo is not None:
+                return replace(ultimo, etapas_executadas=tuple(feitas))
+            return replace(resultado, etapas_executadas=tuple(feitas))
+        if resultado.etapa_concluida and resultado.etapa:
+            feitas.append(resultado.etapa)
+        ultimo = resultado
+        if not resultado.ok or not resultado.etapa_concluida:
+            return replace(resultado, etapas_executadas=tuple(feitas))
+    return replace(
+        ultimo or resultado, etapas_executadas=tuple(feitas)
+    )
+
+
 def executar(
     projeto: Union[str, Path] = ".",
     ciclo: Union[int, str] = "01",
@@ -1876,6 +2502,14 @@ def criar_parser_executar() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--sem-commit", action="store_true")
     parser.add_argument("--sem-reconciliar", action="store_true")
+    parser.add_argument("--max-voltas", type=int, default=3)
+    parser.add_argument(
+        "--apenas-verificar",
+        "--sem-agente",
+        dest="apenas_verificar",
+        action="store_true",
+    )
+    parser.add_argument("--continuar", action="store_true")
     return parser
 
 
@@ -1885,6 +2519,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else CODIGO_USO
+    cfg = carregar_config(args.projeto)
+    despachar = bool(str(cfg.dominio.agente_cli or "").strip()) and not bool(
+        getattr(args, "apenas_verificar", False)
+    )
     resultado = executar_etapa(
         projeto=args.projeto,
         ciclo=args.ciclo,
@@ -1896,6 +2534,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dry_run=bool(args.dry_run),
         commit=not args.sem_commit,
         reconciliar=not args.sem_reconciliar,
+        despachar_implementador=despachar,
+        max_voltas=int(getattr(args, "max_voltas", 3) or 3),
+        continuar=bool(getattr(args, "continuar", False)),
     )
     sys.stdout.write(f"{resultado.status} (codigo {resultado.codigo})\n")
     for erro in resultado.erros:

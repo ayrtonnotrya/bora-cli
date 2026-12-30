@@ -9,7 +9,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, TextIO, Union
@@ -43,6 +42,7 @@ from .git_workspace import (
     executar_git,
     reverter_arquivos,
 )
+from . import packs as _mod_packs
 from .petreas import ler_blocos_petreos
 from .runner import (
     DELIMITADOR_DADOS_ABERTURA,
@@ -58,6 +58,9 @@ SCHEMA_VERSION = 1
 ORIGEM_SEMENTE = "bora.core.conceber:gerar_semente_congelada"
 ORIGEM_SESSAO = "bora.core.conceber:SessaoConcepcao"
 CAMINHO_SESSAO_CONCEPCAO = (
+    Path(".bora") / "runtime" / "consolidado" / "_concepcao_sessao.json"
+)
+CAMINHO_SESSAO_CONCEPCAO_LEGADO = (
     Path(".bora") / "runtime" / "consolidado" / "_concecao_sessao.json"
 )
 CAMINHO_SEMENTE_CONCEPCAO = (
@@ -119,9 +122,6 @@ _RE_VER_LINHA = re.compile(
 )
 _RE_TITULO_MD = re.compile(r"^#\s+")
 _RE_SECAO_MD = re.compile(r"^##\s+")
-_RE_NOME_PACK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_RE_VERSAO_PACK = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
-CERIMONIAS_PACK_VALIDAS = ("rapido", "enxuto", "completo")
 
 
 class ErroConcepcao(RuntimeError):
@@ -244,6 +244,10 @@ def caminho_sessao_conceber(projeto: Union[str, Path] = ".") -> Path:
     return Path(projeto) / CAMINHO_SESSAO_CONCEPCAO
 
 
+def caminho_sessao_conceber_legado(projeto: Union[str, Path] = ".") -> Path:
+    return Path(projeto) / CAMINHO_SESSAO_CONCEPCAO_LEGADO
+
+
 caminho_sessao = caminho_sessao_conceber
 
 
@@ -348,286 +352,6 @@ def _resumir_arvore(
     return linhas
 
 
-@dataclass(frozen=True)
-class _PackDeclarativo:
-    ok: bool
-    status: str
-    nome: str
-    diretorio: Optional[Path] = None
-    origem: str = ""
-    versao: str = ""
-    cerimonia_padrao: str = ""
-    sujeitos_ears: tuple[str, ...] = ()
-    padrao_evidencia: str = ""
-    diretorios_producao: tuple[str, ...] = ()
-    diretorios_verificacao: tuple[str, ...] = ()
-    extensoes_producao: tuple[str, ...] = ()
-    extensoes_verificacao: tuple[str, ...] = ()
-    lentes: tuple[Mapping[str, Any], ...] = ()
-    skills: tuple[tuple[str, str], ...] = ()
-    sensores: tuple[str, ...] = ()
-    erros: tuple[str, ...] = ()
-
-
-def _raizes_packs_declarativos(projeto: Path) -> tuple[tuple[str, Path], ...]:
-    try:
-        raiz = projeto.resolve()
-    except OSError:
-        raiz = projeto
-    return (
-        ("projeto", raiz / ".bora" / "packs"),
-        ("usuario", Path.home() / ".config" / "bora" / "packs"),
-        ("embutido", Path(__file__).resolve().parent.parent / "packs"),
-    )
-
-
-def _descobrir_pack_declarativo(
-    nome: str, projeto: Path
-) -> tuple[Optional[Path], str]:
-    if not nome or ".." in nome or not _RE_NOME_PACK.fullmatch(nome):
-        return None, ""
-    for origem, base in _raizes_packs_declarativos(projeto):
-        candidato = base / nome
-        if (candidato / "pack.toml").is_file():
-            return candidato, origem
-    return None, ""
-
-
-def _campo_pack(
-    dados: Mapping[str, Any], meta: Mapping[str, Any], *chaves: str
-) -> Any:
-    for chave in chaves:
-        if chave in dados:
-            return dados[chave]
-        if chave in meta:
-            return meta[chave]
-    return None
-
-
-def _lista_pack(
-    valor: Any,
-    campo: str,
-    erros: list[str],
-    *,
-    exigir: bool = False,
-    extensoes: bool = False,
-) -> tuple[str, ...]:
-    if valor is None:
-        if exigir:
-            erros.append(f"{campo}: campo obrigatório ausente")
-        return ()
-    if not isinstance(valor, list) or not all(isinstance(item, str) for item in valor):
-        erros.append(f"{campo}: deve ser lista de strings")
-        return ()
-    if exigir and not valor:
-        erros.append(f"{campo}: não pode ser vazio")
-    limpos: list[str] = []
-    for item in valor:
-        texto = item.strip()
-        if not texto:
-            erros.append(f"{campo}: item vazio")
-            continue
-        if extensoes and not texto.startswith("."):
-            texto = "." + texto
-        limpos.append(texto)
-    return tuple(dict.fromkeys(limpos))
-
-
-def _ler_frontmatter_skill(caminho: Path) -> tuple[str, str]:
-    texto = caminho.read_text(encoding="utf-8", errors="replace")
-    linhas = texto.splitlines()
-    if not linhas or linhas[0].strip() != "---":
-        raise ValueError(f"frontmatter ausente ou inválido em {caminho.name}")
-    fim = next(
-        (
-            indice
-            for indice in range(1, len(linhas))
-            if linhas[indice].strip() == "---"
-        ),
-        None,
-    )
-    if fim is None:
-        raise ValueError(f"frontmatter ausente ou inválido em {caminho.name}")
-    metadados: dict[str, str] = {}
-    for bruta in linhas[1:fim]:
-        linha = bruta.strip()
-        if not linha or linha.startswith("#") or ":" not in linha:
-            continue
-        chave, valor = linha.split(":", 1)
-        valor_limpo = valor.strip()
-        if (
-            len(valor_limpo) >= 2
-            and valor_limpo[0] == valor_limpo[-1]
-            and valor_limpo[0] in "\"'"
-        ):
-            valor_limpo = valor_limpo[1:-1]
-        metadados[chave.strip()] = valor_limpo
-    nome = (metadados.get("name") or caminho.parent.name or "").strip()
-    descricao = (metadados.get("description") or "").strip()
-    if not nome:
-        raise ValueError(f"campo 'name' ausente em {caminho.name}")
-    if not descricao:
-        raise ValueError(f"campo 'description' ausente em {caminho.name}")
-    return nome, descricao
-
-
-def _carregar_pack_declarativo(
-    nome: str, projeto: Path
-) -> _PackDeclarativo:
-    nome_limpo = str(nome or "").strip()
-    if not nome_limpo or not _RE_NOME_PACK.fullmatch(nome_limpo) or ".." in nome_limpo:
-        return _PackDeclarativo(
-            ok=False, status="BLOQUEADO", nome=nome_limpo, erros=("nome de pack inválido",)
-        )
-    diretorio, origem = _descobrir_pack_declarativo(nome_limpo, projeto)
-    if diretorio is None:
-        return _PackDeclarativo(
-            ok=False,
-            status="BLOQUEADO",
-            nome=nome_limpo,
-            erros=(f"pack não encontrado: {nome_limpo}",),
-        )
-    erros: list[str] = []
-    try:
-        dados = tomllib.loads(
-            (diretorio / "pack.toml").read_text(encoding="utf-8")
-        )
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        return _PackDeclarativo(
-            ok=False,
-            status="BLOQUEADO",
-            nome=nome_limpo,
-            diretorio=diretorio,
-            origem=origem,
-            erros=(f"pack.toml inválido: {exc}",),
-        )
-    if not isinstance(dados, Mapping):
-        return _PackDeclarativo(
-            ok=False,
-            status="BLOQUEADO",
-            nome=nome_limpo,
-            diretorio=diretorio,
-            origem=origem,
-            erros=("pack.toml não contém tabela válida",),
-        )
-    meta = dados.get("pack")
-    if not isinstance(meta, Mapping):
-        meta = dados.get("manifesto")
-    if not isinstance(meta, Mapping):
-        meta = {}
-
-    versao_bruta = _campo_pack(dados, meta, "versao", "version")
-    versao = ""
-    if not isinstance(versao_bruta, str) or not _RE_VERSAO_PACK.fullmatch(
-        versao_bruta.strip()
-    ):
-        erros.append("versao: obrigatória e em formato numérico (ex.: 1.0.0)")
-    else:
-        versao = versao_bruta.strip()
-
-    lentes_brutas = _campo_pack(dados, meta, "lentes")
-    lentes: list[Mapping[str, Any]] = []
-    if not isinstance(lentes_brutas, list) or not lentes_brutas:
-        erros.append("lentes: deve ser lista não vazia de tabelas")
-    else:
-        for indice, item in enumerate(lentes_brutas):
-            if not isinstance(item, Mapping):
-                erros.append(f"lentes[{indice}]: deve ser tabela")
-                continue
-            lentes.append(item)
-
-    sujeitos_brutos = _campo_pack(dados, meta, "sujeitos_ears")
-    sujeitos = _lista_pack(sujeitos_brutos, "sujeitos_ears", erros, exigir=True)
-
-    padrao_evidencia = _campo_pack(dados, meta, "padrao_evidencia")
-    if not isinstance(padrao_evidencia, str) or not padrao_evidencia.strip():
-        erros.append("padrao_evidencia: obrigatório")
-        padrao_evidencia = ""
-    else:
-        padrao_evidencia = padrao_evidencia.strip()
-
-    extensoes_producao = _lista_pack(
-        _campo_pack(dados, meta, "extensoes_producao"),
-        "extensoes_producao",
-        erros,
-        extensoes=True,
-    )
-    diretorios_producao = _lista_pack(
-        _campo_pack(dados, meta, "diretorios_producao"),
-        "diretorios_producao",
-        erros,
-    )
-    extensoes_verificacao = _lista_pack(
-        _campo_pack(dados, meta, "extensoes_verificacao"),
-        "extensoes_verificacao",
-        erros,
-        extensoes=True,
-    )
-    diretorios_verificacao = _lista_pack(
-        _campo_pack(dados, meta, "diretorios_verificacao"),
-        "diretorios_verificacao",
-        erros,
-    )
-
-    cerimonia = str(_campo_pack(dados, meta, "cerimonia_padrao") or "enxuto").strip()
-    if cerimonia not in CERIMONIAS_PACK_VALIDAS:
-        erros.append(f"cerimonia_padrao: valor inválido {cerimonia!r}")
-        cerimonia = "enxuto"
-
-    skills: list[tuple[str, str]] = []
-    base_skills = diretorio / "skills"
-    if base_skills.is_dir():
-        try:
-            subdiretorios = sorted(base_skills.iterdir(), key=lambda item: item.name)
-        except OSError:
-            subdiretorios = []
-        for subdir in subdiretorios:
-            if not subdir.is_dir():
-                continue
-            arquivo = subdir / "SKILL.md"
-            if not arquivo.is_file():
-                continue
-            try:
-                skills.append(_ler_frontmatter_skill(arquivo))
-            except (OSError, ValueError) as exc:
-                erros.append(f"SKILL.md inválido em {subdir.name}: {exc}")
-
-    sensores: list[str] = []
-    sensores_brutos = _campo_pack(dados, meta, "sensores")
-    if isinstance(sensores_brutos, list):
-        for sensor in sensores_brutos:
-            if isinstance(sensor, Mapping):
-                sensores.append(
-                    str(
-                        sensor.get("nome")
-                        or sensor.get("id")
-                        or sensor.get("script")
-                        or "sensor"
-                    )
-                )
-
-    ok = not erros
-    return _PackDeclarativo(
-        ok=ok,
-        status="VALIDO" if ok else "BLOQUEADO",
-        nome=nome_limpo,
-        diretorio=diretorio,
-        origem=origem,
-        versao=versao,
-        cerimonia_padrao=cerimonia,
-        sujeitos_ears=sujeitos,
-        padrao_evidencia=padrao_evidencia,
-        diretorios_producao=diretorios_producao,
-        diretorios_verificacao=diretorios_verificacao,
-        extensoes_producao=extensoes_producao,
-        extensoes_verificacao=extensoes_verificacao,
-        lentes=tuple(lentes),
-        skills=tuple(skills),
-        sensores=tuple(sensores),
-        erros=tuple(erros),
-    )
-
-
 def _mapa_pack(
     projeto: Path,
     cfg: ConfigProjeto,
@@ -638,7 +362,7 @@ def _mapa_pack(
         linhas.append("- Nenhum pack declarado em [dominio].pack.")
         linhas.append("- Diretórios canônicos: evidencias/, modelo/, saida/, docs/ e docs/ciclos/.")
         return linhas
-    pack = _carregar_pack_declarativo(nome_pack, projeto)
+    pack = _mod_packs.carregar_pack(nome_pack, projeto, cfg)
     if not pack.ok:
         erros = "; ".join(pack.erros) or pack.status
         linhas.append(f"- Pack '{nome_pack}' inválido: {sanitizar_texto_airlock(erros)}")
@@ -665,11 +389,14 @@ def _mapa_pack(
         sigla = lente.get("sigla") or lente.get("id") or ""
         nome = lente.get("nome") or lente.get("titulo") or ""
         linhas.append(f"- Lente {sigla}: {nome}".strip())
-    for nome_skill, descricao in pack.skills:
+    for skill in pack.skills:
         linhas.append(
-            f"- Skill {nome_skill}: {sanitizar_texto_airlock(descricao)}"
+            f"- Skill {skill.nome}: {sanitizar_texto_airlock(skill.descricao)}"
         )
-    for nome_sensor in pack.sensores:
+    for sensor in pack.sensores:
+        nome_sensor = str(
+            sensor.get("nome") or sensor.get("id") or sensor.get("script") or "sensor"
+        )
         linhas.append(f"- Sensor: {nome_sensor}")
     if pack.diretorio is not None and pack.diretorio.is_dir():
         arquivos: list[str] = []
@@ -1355,15 +1082,21 @@ class SessaoConcepcao:
         cfg = _resolver_config(raiz, config)
         caminho = caminho_sessao_conceber(raiz)
         if not caminho.is_file():
-            raise ErroSessaoConcepcao(
-                f"sessão de concepção não encontrada em {CAMINHO_SESSAO_CONCEPCAO.as_posix()}"
-            )
+            legado = caminho_sessao_conceber_legado(raiz)
+            if legado.is_file():
+                caminho = legado
+            else:
+                raise ErroSessaoConcepcao(
+                    f"sessão de concepção não encontrada em {CAMINHO_SESSAO_CONCEPCAO.as_posix()}"
+                )
         try:
             dados = json.loads(caminho.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             raise ErroSessaoConcepcao("estado da sessão de concepção inválido")
         if not isinstance(dados, Mapping) or dados.get("schema_version") != SCHEMA_VERSION:
-            raise ErroSessaoConcepcao("schema inválido em _concecao_sessao.json")
+            raise ErroSessaoConcepcao(
+                f"schema inválido em {CAMINHO_SESSAO_CONCEPCAO.name}"
+            )
         payload_esperado = {
             chave: dados.get(chave)
             for chave in (
@@ -1875,7 +1608,7 @@ class SessaoConcepcao:
             self.salvar()
             return ResultadoComandoLocal(
                 "pausar",
-                "Sessão pausada e salva em _concecao_sessao.json; retome com --retomar.",
+                "Sessão pausada e salva em _concepcao_sessao.json; retome com --retomar.",
                 encerrar=True,
             )
         if texto == "/finalizar":
@@ -1923,7 +1656,7 @@ def criar_parser_conceber() -> argparse.ArgumentParser:
     parser.add_argument(
         "--retomar",
         action="store_true",
-        help="Retoma a sessão salva em .bora/runtime/consolidado/_concecao_sessao.json",
+        help="Retoma a sessão salva em .bora/runtime/consolidado/_concepcao_sessao.json",
     )
     parser.add_argument(
         "--insumo",

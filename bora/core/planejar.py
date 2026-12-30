@@ -1291,6 +1291,9 @@ def importar_hibrido(
     autorizacao_expressa: Union[bool, str, Sequence[str], None] = False,
     alteracoes: Optional[Sequence[Any]] = None,
     escrever: bool = True,
+    importar_deliberacao: Optional[Union[str, Path, bool]] = None,
+    importar_delta: Optional[Union[str, Path, bool]] = None,
+    importar_plano: Optional[Union[str, Path, bool]] = None,
 ) -> ResultadoImportacaoHibrida:
     """Importação híbrida transacional sob ``petreas.lock`` único.
 
@@ -1406,6 +1409,40 @@ def importar_hibrido(
             timestamp_iso_local=timestamp,
         )
 
+    modo_arquivos = any(
+        valor is not None and valor is not False
+        for valor in (importar_deliberacao, importar_delta, importar_plano)
+    )
+
+    def _ler_arquivo_importado(
+        valor: Optional[Union[str, Path, bool]],
+        caminho_alvo: Path,
+        rotulo: str,
+    ) -> tuple[Optional[str], Optional[str]]:
+        if (
+            valor is None
+            or valor is False
+            or valor is True
+            or str(valor).strip() == ""
+        ):
+            origem = caminho_alvo
+        else:
+            origem = Path(str(valor))
+            if not origem.is_absolute() and not origem.is_file():
+                origem = raiz / origem
+        if not origem.is_file():
+            return (
+                None,
+                f"arquivo de {rotulo} ausente para importação híbrida: {origem}",
+            )
+        try:
+            texto = origem.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return None, f"falha ao ler arquivo de {rotulo}: {exc}"
+        if not texto.strip():
+            return None, f"arquivo de {rotulo} vazio: {origem}"
+        return texto, None
+
     for caminho in (delib_path, delta_path, plano_path, norm_path, gate_path):
         _registrar_pre_imagem(caminho)
     if caminho_decreto is not None:
@@ -1425,21 +1462,32 @@ def importar_hibrido(
             ):
                 capturar_baseline_sem_trava(raiz, ciclo, norm_path)
 
-            prompt_1 = _montar_prompt_fase(
-                PROMPT_HIBRIDO_DELIBERACAO,
-                diretriz_texto=diretriz_texto,
-                dados=[("Contexto do Projeto", contexto_texto or "(sem contexto)")],
-                fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 1: ABERTURA E DELIBERAÇÃO\n",
-            )
-            ordem_prompts.append("1: Deliberação")
-            deliberacao = _chamar_prompt(
-                executor,
-                PROMPT_HIBRIDO_DELIBERACAO,
-                prompt_1,
-                fase="hibrido:1_deliberacao",
-                projeto=raiz,
-                ciclo=ciclo,
-            )
+            if modo_arquivos:
+                deliberacao, erro_import = _ler_arquivo_importado(
+                    importar_deliberacao, delib_path, "deliberação"
+                )
+                ordem_prompts.append("1: Deliberação (arquivo)")
+                if erro_import or deliberacao is None:
+                    return _falhar(
+                        erro_import or "arquivo de deliberação ausente",
+                        status="BLOQUEADO_IMPORTACAO",
+                    )
+            else:
+                prompt_1 = _montar_prompt_fase(
+                    PROMPT_HIBRIDO_DELIBERACAO,
+                    diretriz_texto=diretriz_texto,
+                    dados=[("Contexto do Projeto", contexto_texto or "(sem contexto)")],
+                    fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 1: ABERTURA E DELIBERAÇÃO\n",
+                )
+                ordem_prompts.append("1: Deliberação")
+                deliberacao = _chamar_prompt(
+                    executor,
+                    PROMPT_HIBRIDO_DELIBERACAO,
+                    prompt_1,
+                    fase="hibrido:1_deliberacao",
+                    projeto=raiz,
+                    ciclo=ciclo,
+                )
             if not deliberacao.strip():
                 return _falhar(
                     "prompt 1 não produziu deliberação; proibido inferir pelo plano",
@@ -1448,24 +1496,37 @@ def importar_hibrido(
             elo1 = validar_consistencia_deliberacao(deliberacao)
             delib_valida = bool(elo1.ok)
 
-            prompt_2 = _montar_prompt_fase(
-                PROMPT_HIBRIDO_DELTA,
-                diretriz_texto=diretriz_texto,
-                dados=[
-                    ("Deliberação Validada", deliberacao),
-                    ("Contexto do Projeto", contexto_texto or "(sem contexto)"),
-                ],
-                fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 2: DELTA E DECRETO NORMATIVO\n",
-            )
-            ordem_prompts.append("2: Delta")
-            delta = _chamar_prompt(
-                executor,
-                PROMPT_HIBRIDO_DELTA,
-                prompt_2,
-                fase="hibrido:2_delta",
-                projeto=raiz,
-                ciclo=ciclo,
-            )
+            if modo_arquivos:
+                delta, erro_import = _ler_arquivo_importado(
+                    importar_delta, delta_path, "delta"
+                )
+                ordem_prompts.append("2: Delta (arquivo)")
+                if erro_import or delta is None:
+                    return _falhar(
+                        erro_import or "arquivo de delta ausente",
+                        status="BLOQUEADO_IMPORTACAO",
+                        deliberacao=deliberacao,
+                        elo1=elo1,
+                    )
+            else:
+                prompt_2 = _montar_prompt_fase(
+                    PROMPT_HIBRIDO_DELTA,
+                    diretriz_texto=diretriz_texto,
+                    dados=[
+                        ("Deliberação Validada", deliberacao),
+                        ("Contexto do Projeto", contexto_texto or "(sem contexto)"),
+                    ],
+                    fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 2: DELTA E DECRETO NORMATIVO\n",
+                )
+                ordem_prompts.append("2: Delta")
+                delta = _chamar_prompt(
+                    executor,
+                    PROMPT_HIBRIDO_DELTA,
+                    prompt_2,
+                    fase="hibrido:2_delta",
+                    projeto=raiz,
+                    ciclo=ciclo,
+                )
             itens_delta = parse_delta_normativo(delta)
             sem_alteracao = bool(
                 re.search(
@@ -1486,25 +1547,39 @@ def importar_hibrido(
                     fis=elo1.fis,
                 )
 
-            prompt_3 = _montar_prompt_fase(
-                PROMPT_HIBRIDO_PLANO,
-                diretriz_texto=diretriz_texto,
-                dados=[
-                    ("Deliberação", deliberacao),
-                    ("Delta Normativo", delta),
-                    ("Contexto Priorizado", contexto_texto or "(sem contexto)"),
-                ],
-                fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 3: PLANO SUBORDINADO\n",
-            )
-            ordem_prompts.append("3: Plano")
-            plano_texto = _chamar_prompt(
-                executor,
-                PROMPT_HIBRIDO_PLANO,
-                prompt_3,
-                fase="hibrido:3_plano",
-                projeto=raiz,
-                ciclo=ciclo,
-            )
+            if modo_arquivos:
+                plano_texto, erro_import = _ler_arquivo_importado(
+                    importar_plano, plano_path, "plano"
+                )
+                ordem_prompts.append("3: Plano (arquivo)")
+                if erro_import or plano_texto is None:
+                    return _falhar(
+                        erro_import or "arquivo de plano ausente",
+                        status="BLOQUEADO_IMPORTACAO",
+                        deliberacao=deliberacao,
+                        delta=delta,
+                        elo1=elo1,
+                    )
+            else:
+                prompt_3 = _montar_prompt_fase(
+                    PROMPT_HIBRIDO_PLANO,
+                    diretriz_texto=diretriz_texto,
+                    dados=[
+                        ("Deliberação", deliberacao),
+                        ("Delta Normativo", delta),
+                        ("Contexto Priorizado", contexto_texto or "(sem contexto)"),
+                    ],
+                    fallback="# PROTOCOLO ESTÁTICO — HÍBRIDO 3: PLANO SUBORDINADO\n",
+                )
+                ordem_prompts.append("3: Plano")
+                plano_texto = _chamar_prompt(
+                    executor,
+                    PROMPT_HIBRIDO_PLANO,
+                    prompt_3,
+                    fase="hibrido:3_plano",
+                    projeto=raiz,
+                    ciclo=ciclo,
+                )
             escalar = detectar_escalar_decisor(plano_texto, fase="hibrido_plano")
             if escalar:
                 return _falhar(
@@ -1732,6 +1807,15 @@ def criar_parser_planejar():
     parser.add_argument("--plano", default=None)
     parser.add_argument("--deliberacao", default=None)
     parser.add_argument("--delta", default=None)
+    parser.add_argument(
+        "--importar-deliberacao", nargs="?", const="", default=None, metavar="ARQUIVO"
+    )
+    parser.add_argument(
+        "--importar-delta", nargs="?", const="", default=None, metavar="ARQUIVO"
+    )
+    parser.add_argument(
+        "--importar-plano", nargs="?", const="", default=None, metavar="ARQUIVO"
+    )
     parser.add_argument("--gate", default=None)
     parser.add_argument("--diretriz", default=None)
     parser.add_argument("--orcamento", type=int, default=None)
@@ -1761,6 +1845,9 @@ def cmd_planejar(args: Any, *, saida=None) -> int:
             caminho_delta=getattr(args, "delta", None),
             caminho_plano=getattr(args, "plano", None),
             caminho_gate=getattr(args, "gate", None),
+            importar_deliberacao=getattr(args, "importar_deliberacao", None),
+            importar_delta=getattr(args, "importar_delta", None),
+            importar_plano=getattr(args, "importar_plano", None),
             aprovar_gate=bool(getattr(args, "aprovar_gate", False)),
             args=args,
         )
