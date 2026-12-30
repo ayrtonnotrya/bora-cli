@@ -60,7 +60,7 @@
   - `bora/core/progresso.py`: `SinalDeVida` com thread daemon, intervalo via `BORA_HEARTBEAT` (default 30s, `0` desativa) e leitura segura da última linha não vazia do log (removendo códigos ANSI).
   - `bora/core/terminal.py`: suporte a `rich`, ANSI e texto puro respeitando `BORA_TERMINAL`, `NO_COLOR`, `TERM=dumb` e `sys.stdout.isatty()`, com painéis, sintaxe destacada e atalhos.
   - Comando: `python3 -m unittest tests.test_infra_core -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-002 — feat(core): implementar airlock, evidencias e diff semantico
 
