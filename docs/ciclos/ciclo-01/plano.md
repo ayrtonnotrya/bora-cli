@@ -73,7 +73,7 @@
   - `bora/core/evidencias.py`: gera e verifica `_manifesto_evidencias.json` em estado protegido (`caminho_estado_protegido`) com envelope `DTC-001` (`schema_version`, `origem`, `hash_referencia`, `timestamp_iso_local`, `status`), SHA-256 de cada arquivo em `evidencias/`, `followlinks=False`, detecção opcional de metadados via `exiftool`/`pdfinfo` (`shutil.which` + `shell=False` + timeout) com aviso de EXIF/GPS e função de cópia sanitizada para egresso (sem modificar originais). O manifesto usa encadeamento de hash append-only (`hash_anterior` + `hash_conteudo`), é fail-closed quando ausente ou corrompido e nunca é regenerado a partir da árvore atual: o hash da geração inicial é estampado como âncora imutável no `manifesto.md` durável de `docs/ciclos/ciclo-XX/` (gravado em `ETP-008`); divergência entre a âncora durável e o manifesto vivo gera `FIS-xxx` bloqueante, impedindo remoção ou regravação do próprio manifesto por agentes (`INV-003`). `verificar_integridade_evidencias` detecta modificação, remoção ou adição não registrada.
   - `bora/core/diff_semantico.py`: gera resumo semântico determinístico de alterações para `.json`, `.csv`, `.xml` e `.yaml` (parsing simples ou delegando a `dyff`/`jd` opcionais via `shutil.which` + `shell=False` + timeout), listando chaves adicionadas/removidas/alteradas e células CSV alteradas sem depender de binários externos.
   - Comando: `python3 -m unittest tests.test_airlock_evidencias -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-003 — feat(core): implementar runner cli resiliente e git workspace
 

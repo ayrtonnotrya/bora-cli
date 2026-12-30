@@ -2,10 +2,10 @@
 
 - **Ciclo:** 01
 - **Status:** em execução
-- **Atualizado em:** 2026-12-30T02:48:05-03:00
+- **Atualizado em:** 2026-12-30T03:01:10-03:00
 - **Commit base:** 24a00f2b6887a3b60e586f4f4654e56c2beff29bc241167a2e517ca4cb86507b
-- **Commit final:** 2c14dbbf91ffa200ba4ddbb2a6e8f6e8e30c74d6d9967f9b581db826b964ed07
-- **Plano durável:** `plano.md` (sha256: 655d432f04c2e6ed7c1a86ecd5437a4d369d9ac39cb4935cda200477a01df395)
+- **Commit final:** d8e552ba73d3692bb90079d3336827d1666608d6b17e2f0dd32461128b456cae
+- **Plano durável:** `plano.md` (sha256: 3f8b4677f2b74c5e55e2e2b45039005d422708689c3ca20e855bc6436dcbf3b3)
 - **Deliberação durável:** `deliberacao.md` (sha256: eb83363d2b84c78cb54d5f7df94c1d95f2ad5e2b25ff46cb6a9f02921d868161)
 
 ## Rastreabilidade das Etapas
@@ -13,8 +13,8 @@
 | Etapa | Título técnico | Commit | Status |
 | --- | --- | --- | --- |
 | ETP-001 | feat(core): criar caminhos, config fail-closed, progresso e terminal | `59dca3697657` | concluida |
-| ETP-002 | feat(core): implementar airlock, evidencias e diff semantico | `2c14dbbf91ff` | pendente |
-| ETP-003 | feat(core): implementar runner cli resiliente e git workspace | `pendente` | pendente |
+| ETP-002 | feat(core): implementar airlock, evidencias e diff semantico | `2c14dbbf91ff` | concluida |
+| ETP-003 | feat(core): implementar runner cli resiliente e git workspace | `d8e552ba73d3` | pendente |
 | ETP-004 | feat(core): implementar petreas, pauta, perfil e notificador | `pendente` | pendente |
 | ETP-005 | feat(core): implementar packs, sensores cli, visual e eval | `pendente` | pendente |
 | ETP-006 | feat(core): implementar diretriz, linter e conceber | `pendente` | pendente |
@@ -27,6 +27,7 @@
 
 - `59dca3697657` feat(core): criar caminhos, config fail-closed, progresso e terminal
 - `2c14dbbf91ff` feat(core): implementar airlock, evidencias e diff semantico
+- `d8e552ba73d3` feat(core): implementar runner cli resiliente e git workspace
 
 ## Artefatos
 
