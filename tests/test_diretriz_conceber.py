@@ -282,6 +282,24 @@ Objetivo claro.
         mensuravel = validar_qualidade_diretriz(texto_status, Path("."))
         self.assertEqual(len(mensuravel.criterios_vagos), 0)
 
+    def test_linter_nao_conta_referencia_como_id_duplicado(self) -> None:
+        texto = DIRETRIZ_VALIDA.replace(
+            "exit 0 em até 30 s.",
+            "exit 0 em até 30 s, conforme DIR-001.",
+        )
+        resultado = validar_qualidade_diretriz(texto, Path("."))
+        self.assertTrue(resultado.ok, resultado.erros)
+        self.assertEqual(resultado.ids_duplicados, ())
+
+    def test_linter_ignora_caminho_de_template_de_citacao(self) -> None:
+        texto = DIRETRIZ_VALIDA.replace(
+            "Usar apenas biblioteca padrão do Python 3.11+.",
+            "Usar o padrão `<!-- fonte: arquivo.csv#linha:coluna -->` nas citações.",
+        )
+        resultado = validar_qualidade_diretriz(texto, Path("."))
+        self.assertTrue(resultado.ok, resultado.erros)
+        self.assertNotIn("arquivo.csv", resultado.caminhos_ausentes)
+
     def test_linter_caminhos_novos_e_insumos(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = _criar_projeto(Path(tmp))

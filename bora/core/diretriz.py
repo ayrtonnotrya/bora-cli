@@ -66,6 +66,10 @@ _RE_TOKEN_CAMINHO = re.compile(
     r"(?<![\w./-])((?:\.?[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]+/?|"
     r"[A-Za-z0-9_.-]+\.(?:" + _RE_EXTENSOES_CAMINHO + r"))(?![\w.-])"
 )
+_RE_DEFINICAO_DIR = re.compile(
+    r"^\s*(?:[-*+]\s+(?:\*\*)?|#{1,6}\s+(?:\*\*)?)(DIR-\d{3})\b",
+    re.MULTILINE,
+)
 _RE_BACKTICK = re.compile(r"`([^`\n]+)`")
 _RE_SUFIXO_LINHA = re.compile(r":\d+(?::\d+)?$")
 _PREFIXOS_EFEMEROS = (
@@ -753,6 +757,10 @@ def _extrair_caminhos(texto: str) -> list[tuple[str, int, str]]:
     vistas: set[tuple[str, int]] = set()
     for numero, linha in enumerate(texto.splitlines(), start=1):
         candidatos: list[str] = []
+        intervalos_codigo = [
+            (casou.start(), casou.end())
+            for casou in _RE_BACKTICK.finditer(linha)
+        ]
         for casou in _RE_BACKTICK.finditer(linha):
             conteudo = casou.group(1).strip()
             if not conteudo:
@@ -764,6 +772,13 @@ def _extrair_caminhos(texto: str) -> list[tuple[str, int, str]]:
                 if limpo and "/" in limpo:
                     candidatos.append(limpo)
         for casou in _RE_TOKEN_CAMINHO.finditer(linha):
+            if any(
+                inicio <= casou.start() < fim
+                for inicio, fim in intervalos_codigo
+            ):
+                continue
+            if re.match(r"#(?!\d)", linha[casou.end() :]):
+                continue
             candidatos.append(casou.group(1))
         for candidato in candidatos:
             limpo = candidato.strip().strip("()[]{}<>,;\"'").replace("\\", "/")
@@ -931,8 +946,8 @@ def validar_qualidade_diretriz(
 
     ids_sequencia = list(extrair_ids_diretriz(corpo))
     contagem: dict[str, int] = {}
-    for match in _RE_DIR.finditer(corpo):
-        identificador = f"DIR-{int(match.group(1)):03d}"
+    for match in _RE_DEFINICAO_DIR.finditer(corpo):
+        identificador = match.group(1)
         contagem[identificador] = contagem.get(identificador, 0) + 1
     duplicados = tuple(sorted(item for item, total in contagem.items() if total > 1))
     invalidos = tuple(
