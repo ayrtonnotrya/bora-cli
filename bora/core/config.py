@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
@@ -620,6 +621,66 @@ def _parse_guardas_custom(
     return tuple(dict(item) for item in valor)
 
 
+def caminho_config_global() -> Path:
+    """Caminho do config.toml global do usuário (XDG_CONFIG_HOME ou ~/.config)."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = (
+        Path(os.path.expanduser(xdg))
+        if xdg
+        else Path.home() / ".config"
+    )
+    return base / "bora" / "config.toml"
+
+
+def _carregar_preferencias_globais() -> tuple[dict[str, Any], Optional[str]]:
+    caminho = caminho_config_global()
+    if not caminho.exists():
+        return {}, None
+    try:
+        with caminho.open("rb") as arquivo:
+            dados = tomllib.load(arquivo)
+    except tomllib.TOMLDecodeError as exc:
+        return {}, f"sintaxe TOML inválida em config global: {exc}"
+    except OSError as exc:
+        return {}, f"falha ao ler configuração global: {exc}"
+    if not isinstance(dados, Mapping):
+        return {}, "conteúdo TOML inválido em config global"
+    secao = dados.get("dominio")
+    if secao is None:
+        return {}, None
+    if not isinstance(secao, Mapping):
+        return {}, "tipo inválido na seção crítica global: dominio"
+    from .airlock import sanitizar_texto_airlock
+
+    prefs: dict[str, Any] = {}
+    erros: list[str] = []
+    if "agente_cli" in secao:
+        valor = secao["agente_cli"]
+        if isinstance(valor, str):
+            prefs["agente_cli"] = sanitizar_texto_airlock(valor)
+        else:
+            erros.append("tipo inválido em dominio.agente_cli (global)")
+    if "arquivos_credencial" in secao:
+        valor = secao["arquivos_credencial"]
+        if isinstance(valor, list) and all(isinstance(item, str) for item in valor):
+            prefs["arquivos_credencial"] = tuple(
+                sanitizar_texto_airlock(item) for item in valor
+            )
+        else:
+            erros.append("tipo inválido em dominio.arquivos_credencial (global)")
+    return prefs, ("; ".join(erros) if erros else None)
+
+
+def carregar_config_global() -> ConfigProjeto:
+    """Retorna apenas preferências globais de agente (read-only, fail-closed)."""
+    prefs, erro = _carregar_preferencias_globais()
+    dominio = ConfigDominio(
+        agente_cli=str(prefs.get("agente_cli") or ""),
+        arquivos_credencial=tuple(prefs.get("arquivos_credencial") or ()),
+    )
+    return ConfigProjeto(dominio=dominio, erro_critico=erro)
+
+
 def _config_com_erro(mensagem: str, avisos: Optional[list[str]] = None) -> ConfigProjeto:
     return ConfigProjeto(erro_critico=mensagem, avisos=tuple(avisos or ()))
 
@@ -638,17 +699,18 @@ def carregar_config(
         destino = Path(caminho)
         if destino.is_dir():
             destino = destino / ".bora.toml"
-    if not destino.exists():
-        return ConfigProjeto()
-    try:
-        with destino.open("rb") as arquivo:
-            dados = tomllib.load(arquivo)
-    except tomllib.TOMLDecodeError as exc:
-        return _config_com_erro(f"sintaxe TOML inválida: {exc}")
-    except OSError as exc:
-        return _config_com_erro(f"falha ao ler configuração: {exc}")
-    if not isinstance(dados, dict):
-        return _config_com_erro("conteúdo TOML inválido")
+    if destino.exists():
+        try:
+            with destino.open("rb") as arquivo:
+                dados = tomllib.load(arquivo)
+        except tomllib.TOMLDecodeError as exc:
+            return _config_com_erro(f"sintaxe TOML inválida: {exc}")
+        except OSError as exc:
+            return _config_com_erro(f"falha ao ler configuração: {exc}")
+        if not isinstance(dados, dict):
+            return _config_com_erro("conteúdo TOML inválido")
+    else:
+        dados = {}
 
     erros: list[str] = []
     avisos: list[str] = []
@@ -658,6 +720,33 @@ def carregar_config(
             avisos.append(f"chave desconhecida: {chave}")
 
     dominio = _parse_dominio(dados, erros, avisos)
+    secao_projeto = dados.get("dominio")
+    chaves_dominio_projeto = (
+        set(secao_projeto.keys())
+        if isinstance(secao_projeto, Mapping)
+        else set()
+    )
+    preferencias_globais, erro_global = _carregar_preferencias_globais()
+    if preferencias_globais:
+        dominio = replace(
+            dominio,
+            agente_cli=(
+                dominio.agente_cli
+                if "agente_cli" in chaves_dominio_projeto
+                else str(preferencias_globais.get("agente_cli", dominio.agente_cli))
+            ),
+            arquivos_credencial=(
+                dominio.arquivos_credencial
+                if "arquivos_credencial" in chaves_dominio_projeto
+                else tuple(
+                    preferencias_globais.get(
+                        "arquivos_credencial", dominio.arquivos_credencial
+                    )
+                )
+            ),
+        )
+    if erro_global:
+        erros.append(erro_global)
     evidencias = _parse_evidencias(dados, erros, avisos)
     verificacao = _parse_verificacao(dados, erros, avisos)
     git = _parse_git(dados, erros, avisos)

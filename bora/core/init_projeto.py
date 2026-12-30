@@ -5,15 +5,27 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 from . import packs as _mod_packs
+from .agentes import (
+    aplicar_modelo_ao_template,
+    listar_presets_agentes,
+    obter_preset_agente,
+)
 from .airlock import sanitizar_texto_airlock
 from .caminhos import escrever_texto_atomico, timestamp_iso_local
-from .config import ConfigProjeto, carregar_config
+from .config import (
+    ConfigProjeto,
+    caminho_config_global,
+    carregar_config,
+    carregar_config_global,
+)
 from .git_workspace import executar_git
 
 PackCarregado = _mod_packs.PackCarregado
@@ -75,7 +87,12 @@ def bloco_gitignore() -> str:
     return "\n".join(linhas) + "\n"
 
 
-def conteudo_bora_toml(pack: PackCarregado) -> str:
+def conteudo_bora_toml(
+    pack: PackCarregado,
+    *,
+    agente_cli: str = "",
+    arquivos_credencial: Sequence[str] = (),
+) -> str:
     cerimonia = str(getattr(pack, "cerimonia_padrao", "") or "enxuto").strip()
     if cerimonia not in ("rapido", "enxuto", "completo"):
         cerimonia = "enxuto"
@@ -87,6 +104,22 @@ def conteudo_bora_toml(pack: PackCarregado) -> str:
         f"cerimonia = {json.dumps(cerimonia, ensure_ascii=False)}",
         'vcs = "git"',
         "permitir_scripts_pack = false",
+    ]
+    agente_seguro = sanitizar_texto_airlock(str(agente_cli or "")).strip()
+    if agente_seguro:
+        linhas.append(
+            f"agente_cli = {json.dumps(agente_seguro, ensure_ascii=False)}"
+        )
+        credenciais = [
+            sanitizar_texto_airlock(str(item))
+            for item in (arquivos_credencial or ())
+            if str(item).strip()
+        ]
+        linhas.append(
+            "arquivos_credencial = "
+            + json.dumps(credenciais, ensure_ascii=False)
+        )
+    linhas.extend([
         "",
         "[evidencias]",
         'diretorios = ["evidencias"]',
@@ -103,7 +136,7 @@ def conteudo_bora_toml(pack: PackCarregado) -> str:
         "ignorar_padroes = []",
         "ignorar_termos = []",
         "",
-    ]
+    ])
     return "\n".join(linhas)
 
 
@@ -151,6 +184,8 @@ class ResultadoInit:
     arquivos: tuple[str, ...] = ()
     acoes: tuple[str, ...] = ()
     git_inicializado: bool = False
+    agente_cli: str = ""
+    agente_origem: str = ""
     erros: tuple[str, ...] = ()
     avisos: tuple[str, ...] = ()
     timestamp_iso_local: str = ""
@@ -178,6 +213,8 @@ class ResultadoInit:
             "arquivos": list(self.arquivos),
             "acoes": list(self.acoes),
             "git_inicializado": self.git_inicializado,
+            "agente_cli": self.agente_cli,
+            "agente_origem": self.agente_origem,
             "erros": list(self.erros),
             "avisos": list(self.avisos),
         }
@@ -192,6 +229,352 @@ class ResultadoInit:
         return {**envelope, **corpo}
 
 
+@dataclass(frozen=True)
+class _SelecaoAgente:
+    agente_cli: str = ""
+    arquivos_credencial: tuple[str, ...] = ()
+    origem: str = ""
+
+
+def _perguntar(
+    texto: str,
+    *,
+    entrada: Optional[Callable[[str], str]] = None,
+    saida: Any = None,
+) -> str:
+    if entrada is not None:
+        if saida is not None:
+            saida.write(texto)
+            try:
+                saida.flush()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            valor = entrada(texto)
+        except TypeError:
+            valor = entrada()
+        return str(valor if valor is not None else "").strip()
+    if saida is not None:
+        saida.write(texto)
+        try:
+            saida.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if saida is not None:
+            linha = sys.stdin.readline()
+        else:
+            linha = input(texto)
+    except EOFError:
+        linha = ""
+    return str(linha or "").strip()
+
+
+def _gravar_config_global(
+    agente_cli: str,
+    arquivos_credencial: Sequence[str],
+) -> Path:
+    caminho = caminho_config_global()
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    agente_seguro = sanitizar_texto_airlock(str(agente_cli or "")).strip()
+    credenciais = [
+        sanitizar_texto_airlock(str(item))
+        for item in (arquivos_credencial or ())
+        if str(item).strip()
+    ]
+    linhas = [
+        "# Configuração global do usuário bora-cli (apenas preferências de agente).",
+        "[dominio]",
+        f"agente_cli = {json.dumps(agente_seguro, ensure_ascii=False)}",
+        "arquivos_credencial = "
+        + json.dumps(credenciais, ensure_ascii=False),
+        "",
+    ]
+    texto = sanitizar_texto_airlock("\n".join(linhas))
+    escrever_texto_atomico(caminho, texto)
+    try:
+        os.chmod(caminho, 0o600)
+    except OSError:
+        pass
+    return caminho
+
+
+def _pode_interagir(
+    *,
+    entrada: Optional[Callable[[str], str]],
+    nao_interativo: bool,
+    dry_run: bool,
+    agente: Optional[str],
+) -> bool:
+    if dry_run or nao_interativo or agente is not None:
+        return False
+    if entrada is not None:
+        return True
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _resolver_agente_explicito(valor: str) -> Optional[_SelecaoAgente]:
+    nome = str(valor or "").strip().lower()
+    if nome in ("", "none", "nenhum", "nao", "não"):
+        return _SelecaoAgente()
+    preset = obter_preset_agente(nome)
+    if preset is None:
+        return None
+    template = aplicar_modelo_ao_template(preset.template, "")
+    return _SelecaoAgente(
+        agente_cli=sanitizar_texto_airlock(template),
+        arquivos_credencial=tuple(preset.arquivos_credencial),
+        origem="local",
+    )
+
+
+def _selecionar_agente(
+    *,
+    entrada: Optional[Callable[[str], str]],
+    saida: Any = None,
+    avisos: Optional[list[str]] = None,
+) -> _SelecaoAgente:
+    avisos_eff = avisos if avisos is not None else []
+    caminho_global = caminho_config_global()
+    config_global = carregar_config_global()
+    if caminho_global.is_file() and not config_global.erro_critico:
+        agente_global = str(config_global.dominio.agente_cli or "").strip()
+        if agente_global:
+            resposta = _perguntar(
+                f"Configuração global encontrada em {caminho_global}: "
+                f"{agente_global}\n[Enter] manter configuracao global, "
+                "ou digite outro preset/opcao: ",
+                entrada=entrada,
+                saida=saida,
+            )
+            if resposta == "":
+                return _SelecaoAgente(
+                    agente_cli=agente_global,
+                    arquivos_credencial=tuple(
+                        config_global.dominio.arquivos_credencial
+                    ),
+                    origem="global",
+                )
+            resposta_inicial = resposta
+        else:
+            resposta_inicial = None
+    else:
+        resposta_inicial = None
+    if config_global.erro_critico:
+        avisos_eff.append(
+            "config global invalida ignorada: " + config_global.erro_critico
+        )
+
+    presets = listar_presets_agentes()
+    instalados = [
+        preset for preset in presets if shutil.which(preset.executavel)
+    ]
+    linhas = ["Agentes CLI detectados:"]
+    if instalados:
+        for indice, preset in enumerate(instalados, start=1):
+            linhas.append(
+                f"  [{indice}] {preset.nome} ({preset.executavel}) — instalado"
+            )
+    else:
+        linhas.append("  (nenhum preset detectado no PATH)")
+    linhas.append("  [O] comando personalizado")
+    linhas.append("  [N] configurar depois")
+    prompt_escolha = "\n".join(linhas) + "\nEscolha o agente: "
+
+    selecao = _SelecaoAgente()
+    for tentativa in range(5):
+        if tentativa == 0 and resposta_inicial is not None:
+            resposta = resposta_inicial.strip()
+        else:
+            resposta = _perguntar(
+                prompt_escolha, entrada=entrada, saida=saida
+            )
+        normal = resposta.strip().lower()
+        if normal in ("", "n", "nao", "não", "none", "0", "depois"):
+            return _SelecaoAgente()
+        if normal in ("o", "outro", "personalizado", "custom"):
+            comando = _perguntar(
+                "Comando do agente (template com placeholders, sem subshell): ",
+                entrada=entrada,
+                saida=saida,
+            )
+            if not comando:
+                return _SelecaoAgente()
+            if "$(" in comando or "`" in comando:
+                avisos_eff.append(
+                    "comando personalizado rejeitado por conter substituicao de shell"
+                )
+                return _SelecaoAgente()
+            return _SelecaoAgente(
+                agente_cli=sanitizar_texto_airlock(comando),
+                origem="custom",
+            )
+        preset = None
+        if normal.isdigit():
+            indice = int(normal)
+            if 1 <= indice <= len(instalados):
+                preset = instalados[indice - 1]
+            elif not instalados and 1 <= indice <= len(presets):
+                preset = presets[indice - 1]
+        else:
+            preset = obter_preset_agente(normal)
+        if preset is None:
+            continue
+        template = preset.template
+        if preset.aceita_modelo:
+            modelo = _perguntar(
+                "Modelo desejado (opcional; ex.: opencode-go/deepseek-v4.1-flash): ",
+                entrada=entrada,
+                saida=saida,
+            )
+            template = aplicar_modelo_ao_template(template, modelo)
+        selecao = _SelecaoAgente(
+            agente_cli=sanitizar_texto_airlock(template),
+            arquivos_credencial=tuple(preset.arquivos_credencial),
+            origem="local",
+        )
+        break
+    if not selecao.agente_cli:
+        return _SelecaoAgente()
+    resposta_global = _perguntar(
+        f"Salvar como padrão global em {caminho_global}? [S/n]: ",
+        entrada=entrada,
+        saida=saida,
+    )
+    salvar_global = resposta_global == "" or resposta_global.lower().startswith(
+        ("s", "y")
+    )
+    if salvar_global:
+        _gravar_config_global(
+            selecao.agente_cli, selecao.arquivos_credencial
+        )
+        return replace(selecao, origem="global")
+    return replace(selecao, origem="local")
+
+
+def _resultado_configuracao_agente(
+    raiz: Path,
+    *,
+    agente: Optional[str],
+    entrada: Optional[Callable[[str], str]],
+    saida: Any,
+    nao_interativo: bool,
+    dry_run: bool,
+) -> ResultadoInit:
+    timestamp = timestamp_iso_local()
+    avisos: list[str] = []
+    if agente is not None:
+        selecao = _resolver_agente_explicito(str(agente))
+        if selecao is None:
+            return ResultadoInit(
+                ok=False,
+                status="ERRO_USO",
+                codigo=CODIGO_USO,
+                projeto=str(raiz),
+                pack="",
+                dry_run=bool(dry_run),
+                erros=(f"agente inválido: {agente}",),
+                timestamp_iso_local=timestamp,
+            )
+        if not selecao.agente_cli:
+            return ResultadoInit(
+                ok=True,
+                status="SEM_AGENTE",
+                codigo=0,
+                projeto=str(raiz),
+                pack="",
+                dry_run=bool(dry_run),
+                agente_origem="none",
+                timestamp_iso_local=timestamp,
+            )
+        if dry_run:
+            return ResultadoInit(
+                ok=True,
+                status="DRY_RUN",
+                codigo=0,
+                projeto=str(raiz),
+                pack="",
+                dry_run=True,
+                agente_cli=selecao.agente_cli,
+                agente_origem="global",
+                timestamp_iso_local=timestamp,
+            )
+        caminho = _gravar_config_global(
+            selecao.agente_cli, selecao.arquivos_credencial
+        )
+        return ResultadoInit(
+            ok=True,
+            status="AGENTE_CONFIGURADO",
+            codigo=0,
+            projeto=str(raiz),
+            pack="",
+            dry_run=False,
+            arquivos=(str(caminho),),
+            acoes=(f"gravar config global {caminho}",),
+            agente_cli=selecao.agente_cli,
+            agente_origem="global",
+            timestamp_iso_local=timestamp,
+        )
+    if not _pode_interagir(
+        entrada=entrada,
+        nao_interativo=nao_interativo,
+        dry_run=dry_run,
+        agente=agente,
+    ):
+        return ResultadoInit(
+            ok=False,
+            status="ERRO_USO",
+            codigo=CODIGO_USO,
+            projeto=str(raiz),
+            pack="",
+            dry_run=bool(dry_run),
+            erros=(
+                "--configurar-agente exige terminal interativo ou --agente <preset|none>",
+            ),
+            timestamp_iso_local=timestamp,
+        )
+    selecao = _selecionar_agente(entrada=entrada, saida=saida, avisos=avisos)
+    if not selecao.agente_cli:
+        return ResultadoInit(
+            ok=True,
+            status="SEM_AGENTE",
+            codigo=0,
+            projeto=str(raiz),
+            pack="",
+            dry_run=False,
+            avisos=tuple(avisos),
+            agente_origem="none",
+            timestamp_iso_local=timestamp,
+        )
+    arquivos: tuple[str, ...] = ()
+    acoes: tuple[str, ...] = ()
+    if selecao.origem == "global":
+        caminho = caminho_config_global()
+        arquivos = (str(caminho),)
+        acoes = (f"gravar config global {caminho}",)
+    else:
+        avisos.append(
+            "agente escolhido para uso local; para persistir use --configurar-agente em um projeto com pack"
+        )
+    return ResultadoInit(
+        ok=True,
+        status="AGENTE_CONFIGURADO",
+        codigo=0,
+        projeto=str(raiz),
+        pack="",
+        dry_run=False,
+        arquivos=arquivos,
+        acoes=acoes,
+        agente_cli=selecao.agente_cli,
+        agente_origem=selecao.origem,
+        avisos=tuple(avisos),
+        timestamp_iso_local=timestamp,
+    )
+
+
 def inicializar_projeto(
     projeto: Union[str, Path] = ".",
     pack_nome: Optional[str] = None,
@@ -200,12 +583,26 @@ def inicializar_projeto(
     forcar: bool = False,
     dry_run: bool = False,
     config: Optional[ConfigProjeto] = None,
+    agente: Optional[str] = None,
+    nao_interativo: bool = False,
+    configurar_agente: bool = False,
+    entrada: Optional[Callable[[str], str]] = None,
+    saida: Any = None,
 ) -> ResultadoInit:
     """Cria estrutura segura do projeto-alvo, .bora.toml e .gitignore."""
     raiz = Path(projeto).resolve()
     timestamp = timestamp_iso_local()
     nome = str(pack_nome or "").strip()
     if not nome:
+        if configurar_agente:
+            return _resultado_configuracao_agente(
+                raiz,
+                agente=agente,
+                entrada=entrada,
+                saida=saida,
+                nao_interativo=nao_interativo,
+                dry_run=dry_run,
+            )
         return ResultadoInit(
             ok=False,
             status="ERRO_USO",
@@ -242,14 +639,56 @@ def inicializar_projeto(
             timestamp_iso_local=timestamp,
         )
 
+    avisos: list[str] = []
+    selecao_agente = _SelecaoAgente()
+    if agente is not None:
+        resolvido = _resolver_agente_explicito(str(agente))
+        if resolvido is None:
+            return ResultadoInit(
+                ok=False,
+                status="ERRO_USO",
+                codigo=CODIGO_USO,
+                projeto=str(raiz),
+                pack=nome,
+                dry_run=bool(dry_run),
+                erros=(f"agente inválido: {agente}",),
+                timestamp_iso_local=timestamp,
+            )
+        selecao_agente = replace(resolvido, origem="local")
+    elif _pode_interagir(
+        entrada=entrada,
+        nao_interativo=nao_interativo,
+        dry_run=dry_run,
+        agente=agente,
+    ):
+        selecao_agente = _selecionar_agente(
+            entrada=entrada, saida=saida, avisos=avisos
+        )
+
     diretorios = _diretorios_alvo(pack)
-    toml_texto = conteudo_bora_toml(pack)
+    toml_texto = conteudo_bora_toml(
+        pack,
+        agente_cli=(
+            selecao_agente.agente_cli
+            if selecao_agente.origem == "local"
+            else ""
+        ),
+        arquivos_credencial=(
+            selecao_agente.arquivos_credencial
+            if selecao_agente.origem == "local"
+            else ()
+        ),
+    )
     gitignore_texto = bloco_gitignore()
     caminho_toml = raiz / ".bora.toml"
     caminho_gitignore = raiz / ".gitignore"
     erros: list[str] = []
-    avisos: list[str] = []
     acoes: list[str] = []
+    if selecao_agente.agente_cli:
+        acoes.append(
+            f"agente configurado ({selecao_agente.origem or 'local'}): "
+            + sanitizar_texto_airlock(selecao_agente.agente_cli)
+        )
     arquivos: list[str] = []
     criar_dirs: list[str] = []
     for relativo in diretorios:
@@ -349,6 +788,8 @@ def inicializar_projeto(
             ),
             acoes=tuple(acoes),
             git_inicializado=False,
+            agente_cli=selecao_agente.agente_cli,
+            agente_origem=selecao_agente.origem,
             erros=(),
             avisos=tuple(avisos),
             timestamp_iso_local=timestamp,
@@ -399,6 +840,8 @@ def inicializar_projeto(
         arquivos=tuple(arquivos),
         acoes=tuple(acoes),
         git_inicializado=git_inicializado,
+        agente_cli=selecao_agente.agente_cli,
+        agente_origem=selecao_agente.origem,
         erros=tuple(erros),
         avisos=tuple(avisos),
         timestamp_iso_local=timestamp,
@@ -407,23 +850,41 @@ def inicializar_projeto(
 
 def criar_parser_init() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bora init")
-    parser.add_argument("--pack", required=True)
+    parser.add_argument("--pack", default=None)
     parser.add_argument("--projeto", default=".")
     parser.add_argument("--auto-git", action="store_true")
     parser.add_argument("--forcar", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--agente", default=None, metavar="PRESET|NONE")
+    parser.add_argument("--nao-interativo", action="store_true")
+    parser.add_argument("--configurar-agente", action="store_true")
     return parser
 
 
-def cmd_init(args: Any, *, saida=None) -> int:
+def cmd_init(
+    args: Any,
+    *,
+    saida=None,
+    entrada: Optional[Callable[[str], str]] = None,
+) -> int:
+    destino = saida if saida is not None else sys.stdout
     resultado = inicializar_projeto(
         getattr(args, "projeto", "."),
         getattr(args, "pack", None),
         auto_git=bool(getattr(args, "auto_git", False)),
         forcar=bool(getattr(args, "forcar", False)),
         dry_run=bool(getattr(args, "dry_run", False)),
+        agente=getattr(args, "agente", None),
+        nao_interativo=bool(
+            getattr(args, "nao_interativo", False)
+            or getattr(args, "nao_interativo_flag", False)
+        ),
+        configurar_agente=bool(
+            getattr(args, "configurar_agente", False)
+        ),
+        entrada=entrada,
+        saida=destino,
     )
-    destino = saida if saida is not None else sys.stdout
     destino.write(f"INIT: {resultado.status} (codigo {resultado.codigo})\n")
     destino.write(f"- **Projeto:** {resultado.projeto}\n")
     destino.write(f"- **Pack:** {resultado.pack}\n")

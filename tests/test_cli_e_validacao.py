@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -350,6 +351,254 @@ class TestInitProjeto(unittest.TestCase):
             self.assertEqual(forcar, 0)
             self.assertIn('[dominio]', (projeto / ".bora.toml").read_text(encoding="utf-8"))
 
+    def test_init_interativo_preset_global_deteccao_e_modelo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            _criar_pack(projeto)
+            home = raiz / "home"
+            xdg_config = raiz / "xdg-config"
+            respostas = iter(
+                ["kilo", "opencode-go/deepseek-v4.1-flash", "s"]
+            )
+
+            def entrada(prompt: str) -> str:
+                return next(respostas)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(xdg_config),
+                },
+                clear=False,
+            ):
+                with mock.patch(
+                    "bora.core.init_projeto.shutil.which",
+                    side_effect=lambda nome: (
+                        "/usr/bin/kilo" if nome == "kilo" else None
+                    ),
+                ):
+                    resultado = inicializar_projeto(
+                        projeto,
+                        "demo",
+                        entrada=entrada,
+                        saida=io.StringIO(),
+                    )
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_origem, "global")
+                global_path = xdg_config / "bora" / "config.toml"
+                self.assertTrue(global_path.is_file())
+                conteudo_global = global_path.read_text(encoding="utf-8")
+                self.assertIn("kilo run", conteudo_global)
+                self.assertIn("opencode-go/deepseek-v4.1-flash", conteudo_global)
+                self.assertIn("kilo/auth.json", conteudo_global)
+                self.assertEqual(stat.S_IMODE(global_path.stat().st_mode), 0o600)
+                local_toml = (projeto / ".bora.toml").read_text(
+                    encoding="utf-8"
+                )
+                self.assertNotIn("agente_cli", local_toml)
+                self.assertNotIn("kilo", local_toml)
+                cfg = carregar_config(projeto)
+                self.assertIsNone(cfg.erro_critico)
+                self.assertIn("kilo run", cfg.dominio.agente_cli)
+                self.assertEqual(
+                    cfg.dominio.arquivos_credencial, ("kilo/auth.json",)
+                )
+
+    def test_init_interativo_salva_local_quando_global_recusado(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            _criar_pack(projeto)
+            home = raiz / "home"
+            xdg_config = raiz / "xdg-config"
+            respostas = iter(["claude", "", "n"])
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(xdg_config),
+                },
+                clear=False,
+            ):
+                with mock.patch(
+                    "bora.core.init_projeto.shutil.which",
+                    return_value=None,
+                ):
+                    resultado = inicializar_projeto(
+                        projeto,
+                        "demo",
+                        entrada=lambda prompt: next(respostas),
+                        saida=io.StringIO(),
+                    )
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_origem, "local")
+                self.assertFalse(
+                    (xdg_config / "bora" / "config.toml").exists()
+                )
+                local_toml = (projeto / ".bora.toml").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("agente_cli", local_toml)
+                self.assertIn("claude -p", local_toml)
+                self.assertIn("claude/auth.json", local_toml)
+                cfg = carregar_config(projeto)
+                self.assertIn("claude -p", cfg.dominio.agente_cli)
+                self.assertEqual(
+                    cfg.dominio.arquivos_credencial,
+                    ("claude/auth.json",),
+                )
+
+    def test_init_interativo_enter_mantem_global_existente(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            _criar_pack(projeto)
+            home = raiz / "home"
+            global_path = home / ".config" / "bora" / "config.toml"
+            global_path.parent.mkdir(parents=True)
+            original = (
+                "[dominio]\n"
+                'agente_cli = "agente-global --prompt {prompt}"\n'
+                'arquivos_credencial = ["global/auth.json"]\n'
+            )
+            global_path.write_text(original, encoding="utf-8")
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                resultado = inicializar_projeto(
+                    projeto,
+                    "demo",
+                    entrada=lambda prompt: "",
+                    saida=io.StringIO(),
+                )
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_origem, "global")
+                self.assertEqual(
+                    global_path.read_text(encoding="utf-8"), original
+                )
+                local_toml = (projeto / ".bora.toml").read_text(
+                    encoding="utf-8"
+                )
+                self.assertNotIn("agente_cli", local_toml)
+                cfg = carregar_config(projeto)
+                self.assertEqual(
+                    cfg.dominio.agente_cli,
+                    "agente-global --prompt {prompt}",
+                )
+
+    def test_init_nao_interativo_nunca_chama_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            _criar_pack(projeto)
+            home = raiz / "home"
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                with mock.patch(
+                    "builtins.input",
+                    side_effect=AssertionError("input não deve ser chamado"),
+                ):
+                    resultado = inicializar_projeto(projeto, "demo")
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_cli, "")
+                local_toml = (projeto / ".bora.toml").read_text(
+                    encoding="utf-8"
+                )
+                self.assertNotIn("agente_cli", local_toml)
+                self.assertFalse(
+                    (home / ".config" / "bora" / "config.toml").exists()
+                )
+                projeto2 = raiz / "projeto2"
+                projeto2.mkdir()
+                _criar_pack(projeto2)
+                codigo, saida, _ = _rodar_cli(
+                    [
+                        "init",
+                        "--pack",
+                        "demo",
+                        "--projeto",
+                        str(projeto2),
+                        "--nao-interativo",
+                    ]
+                )
+                self.assertEqual(codigo, 0, saida)
+
+    def test_init_configurar_agente_explicito_grava_global(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            home = raiz / "home"
+            xdg_config = raiz / "xdg-config"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(xdg_config),
+                },
+                clear=False,
+            ):
+                codigo, saida, _ = _rodar_cli(
+                    [
+                        "init",
+                        "--configurar-agente",
+                        "--agente",
+                        "codex",
+                        "--nao-interativo",
+                    ]
+                )
+                self.assertEqual(codigo, 0, saida)
+                global_path = xdg_config / "bora" / "config.toml"
+                self.assertTrue(global_path.is_file())
+                conteudo = global_path.read_text(encoding="utf-8")
+                self.assertIn("codex exec", conteudo)
+                self.assertIn("codex/auth.json", conteudo)
+                self.assertFalse((projeto / ".bora.toml").exists())
+
+    def test_init_configurar_agente_interativo_usa_mesmo_fluxo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            home = raiz / "home"
+            xdg_config = raiz / "xdg-config"
+            respostas = iter(["gemini", "gemini-pro", "s"])
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(xdg_config),
+                },
+                clear=False,
+            ):
+                with mock.patch(
+                    "bora.core.init_projeto.shutil.which",
+                    side_effect=lambda nome: (
+                        "/usr/bin/gemini" if nome == "gemini" else None
+                    ),
+                ):
+                    resultado = inicializar_projeto(
+                        projeto,
+                        None,
+                        configurar_agente=True,
+                        entrada=lambda prompt: next(respostas),
+                        saida=io.StringIO(),
+                    )
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_origem, "global")
+                global_path = xdg_config / "bora" / "config.toml"
+                self.assertTrue(global_path.is_file())
+                self.assertIn("gemini-pro", global_path.read_text(encoding="utf-8"))
+
     def test_init_pack_invalido_retorna_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = Path(tmp)
@@ -390,7 +639,11 @@ class TestDoctor(unittest.TestCase):
             projeto = Path(tmp)
             _criar_pack(projeto)
             inicializar_projeto(projeto, "demo")
-            template = f'{sys.executable} run --dir {projeto} --modo "teste com espaco"'
+            template = (
+                f'{sys.executable} run --dir {{projeto}} --model {{model}} '
+                '--prompt {prompt_file} {variant_flag} {files_flags} '
+                '--modo "teste com espaco"'
+            )
             (projeto / ".bora.toml").write_text(
                 "[dominio]\n"
                 'pack = "demo"\n'

@@ -25,7 +25,12 @@ from bora.core.caminhos import (
     timestamp_iso_local,
     travar_arquivo_exclusivo,
 )
-from bora.core.config import ConfigProjeto, carregar_config
+from bora.core.config import (
+    ConfigProjeto,
+    caminho_config_global,
+    carregar_config,
+    carregar_config_global,
+)
 from bora.core.progresso import (
     SinalDeVida,
     intervalo_heartbeat,
@@ -282,6 +287,89 @@ modo = "bloqueante"
             )
             self.assertEqual(len(config.guardas_custom), 1)
             self.assertEqual(config.guardas_custom[0]["nome"], "guarda-exemplo")
+
+    def test_caminho_config_global_xdg_e_fallback_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            home = raiz / "home"
+            xdg = raiz / "xdg-config"
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+                clear=False,
+            ):
+                self.assertEqual(
+                    caminho_config_global(), xdg / "bora" / "config.toml"
+                )
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                self.assertEqual(
+                    caminho_config_global(),
+                    home / ".config" / "bora" / "config.toml",
+                )
+
+    def test_fallback_config_global_apenas_preferencias_agente(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            home = raiz / "home"
+            global_path = home / ".config" / "bora" / "config.toml"
+            global_path.parent.mkdir(parents=True)
+            global_path.write_text(
+                "[dominio]\n"
+                'agente_cli = "global-agent --flag {prompt}"\n'
+                'arquivos_credencial = ["kilo/auth.json"]\n'
+                "pack = \"nao-copiar\"\n"
+                "[verificacao]\n"
+                'cmd_etapa = "comando-perigoso"\n'
+                'cmd_render = "render-perigoso"\n',
+                encoding="utf-8",
+            )
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                cfg = carregar_config(projeto)
+                self.assertIsNone(cfg.erro_critico)
+                self.assertEqual(
+                    cfg.dominio.agente_cli, "global-agent --flag {prompt}"
+                )
+                self.assertEqual(
+                    cfg.dominio.arquivos_credencial, ("kilo/auth.json",)
+                )
+                self.assertEqual(cfg.dominio.pack, "")
+                self.assertIsNone(cfg.verificacao.cmd_etapa)
+                self.assertIsNone(cfg.verificacao.cmd_global)
+                self.assertIsNone(cfg.verificacao.cmd_render)
+                self.assertIsNone(carregar_config_global().erro_critico)
+            (projeto / ".bora.toml").write_text(
+                "[dominio]\n"
+                'agente_cli = "local-agent --flag {prompt}"\n'
+                "arquivos_credencial = []\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                cfg_local = carregar_config(projeto)
+                self.assertEqual(
+                    cfg_local.dominio.agente_cli,
+                    "local-agent --flag {prompt}",
+                )
+                self.assertEqual(cfg_local.dominio.arquivos_credencial, ())
+            global_path.write_text(
+                "[dominio]\nagente_cli = 123\n", encoding="utf-8"
+            )
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                cfg_invalida = carregar_config(projeto)
+                self.assertIsNotNone(cfg_invalida.erro_critico)
 
     def test_sintaxe_toml_invalida_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
