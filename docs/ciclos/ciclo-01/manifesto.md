@@ -2,9 +2,9 @@
 
 - **Ciclo:** 01
 - **Status:** em execução
-- **Atualizado em:** 2026-12-30T02:32:35-03:00
-- **Commit base:** não disponível
-- **Commit final:** 6bb6cd86b332a02588e85f0a2a04d839320050b15cc124708844ae5d177dad97
+- **Atualizado em:** 2026-12-30T02:37:10-03:00
+- **Commit base:** 24a00f2b6887a3b60e586f4f4654e56c2beff29bc241167a2e517ca4cb86507b
+- **Commit final:** 59dca36976577c6ab12e09e3039f62aebe988d708c3812d6da747a1e6163e5dc
 - **Plano durável:** `plano.md` (sha256: 976481e71bc32f82181af641a5d097571e96c26f4dff5bdb50e401588a431c4a)
 - **Deliberação durável:** `deliberacao.md` (sha256: eb83363d2b84c78cb54d5f7df94c1d95f2ad5e2b25ff46cb6a9f02921d868161)
 
@@ -12,7 +12,7 @@
 
 | Etapa | Título técnico | Commit | Status |
 | --- | --- | --- | --- |
-| ETP-001 | feat(core): criar caminhos, config fail-closed, progresso e terminal | `pendente` | pendente |
+| ETP-001 | feat(core): criar caminhos, config fail-closed, progresso e terminal | `59dca3697657` | pendente |
 | ETP-002 | feat(core): implementar airlock, evidencias e diff semantico | `pendente` | pendente |
 | ETP-003 | feat(core): implementar runner cli resiliente e git workspace | `pendente` | pendente |
 | ETP-004 | feat(core): implementar petreas, pauta, perfil e notificador | `pendente` | pendente |
@@ -25,7 +25,7 @@
 
 ## Commits do Ciclo
 
-- nenhum commit de etapa registrado
+- `59dca3697657` feat(core): criar caminhos, config fail-closed, progresso e terminal
 
 ## Artefatos
 
