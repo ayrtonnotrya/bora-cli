@@ -755,6 +755,362 @@ def montar_prompt_turno(
     )
 
 
+@dataclass(frozen=True)
+class OpcaoEntrevista:
+    letra: str
+    texto: str
+    pros: str = ""
+    contras: str = ""
+    risco: str = ""
+    observacao: str = ""
+    livre: bool = False
+
+
+@dataclass(frozen=True)
+class PerguntaEntrevista:
+    enunciado: str
+    opcoes: tuple[OpcaoEntrevista, ...]
+    problema: str = ""
+    fato_verificado: str = ""
+    recomendacao: str = ""
+    justificativa_recomendacao: str = ""
+
+
+@dataclass(frozen=True)
+class RespostaEntrevista:
+    ok: bool
+    texto_para_agente: str = ""
+    erro: str = ""
+
+
+_RE_PERGUNTA_LINHA = re.compile(
+    r"^\s*(?:\[PERGUNTA\]|(?:\*\*)?Pergunta(?:\*\*)?\s*:)\s*(.*)$",
+    re.IGNORECASE,
+)
+_RE_CAMPO_PERGUNTA = re.compile(
+    r"^(Problema|Fato\s+verificado|Recomenda[cç][aã]o(?:\s+direta)?|Alternativas|"
+    r"Pedido\s+de\s+resposta|Resposta)\s*:\s*(.*)$",
+    re.IGNORECASE,
+)
+_RE_OPCAO_CODIFICADA = re.compile(
+    r"^(?:Op[cç][aã]o\s+)?(?:\[([A-Za-z])\]|\(([A-Za-z])\)|([A-Za-z])\))\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_RE_SUBCAMPO_OPCAO = re.compile(
+    r"^(Pr[oó]s|Contras|Risco(?:\s+Adversarial)?|Trade[\s-]*off|"
+    r"Justificativa(?:\s*/\s*Observa[cç][aã]o)?|Observa[cç][aã]o|Justificativa)"
+    r"\s*:\s*(.*)$",
+    re.IGNORECASE,
+)
+_RE_OBS_INLINE = re.compile(
+    r"\s*(?:\||—|–|-{1,2})\s*(?:observa[cç][aã]o|obs|justificativa)"
+    r"\s*:\s*|\s+(?:observa[cç][aã]o|obs)\s*:\s*",
+    re.IGNORECASE,
+)
+_RE_OPCAO_LIVRE = re.compile(
+    r"\b(?:outro|outra|outros|outras|texto\s+livre|livre|personalizad[oa])\b",
+    re.IGNORECASE,
+)
+_RE_AMBIGUIDADE_ENTREVISTA = re.compile(
+    r"(?<![A-Za-z])\[?([A-Za-z])\]?\s*(?:ou|e|/|,|;)\s*\[?([A-Za-z])\]?(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+
+def _normalizar_linha_codar(linha: str) -> str:
+    limpa = str(linha or "").strip()
+    limpa = re.sub(r"^[-*]\s+", "", limpa).strip()
+    limpa = re.sub(
+        r"^\*\*(.+?)\*\*\s*:?\s*",
+        lambda casou: casou.group(1).rstrip(":") + ": ",
+        limpa,
+    )
+    return limpa.strip()
+
+
+def _extrair_recomendacao_entrevista(valor: str) -> tuple[str, str]:
+    texto = str(valor or "").strip()
+    if not texto:
+        return "", ""
+    casou = re.search(r"\[([A-Za-z])\]", texto)
+    if casou:
+        letra = casou.group(1).upper()
+        justificativa = (texto[: casou.start()] + texto[casou.end() :]).strip()
+    else:
+        casou = re.match(r"^([A-Za-z])\b\s*(.*)$", texto)
+        if not casou:
+            return "", ""
+        letra = casou.group(1).upper()
+        justificativa = casou.group(2)
+    justificativa = justificativa.lstrip(":;—–-| ").strip()
+    return letra, justificativa
+
+
+def parsear_pergunta_estruturada(texto: str) -> Optional[PerguntaEntrevista]:
+    """Extrai pergunta estruturada no estilo deliberar (campos e opções)."""
+    linhas = str(texto or "").splitlines()
+    enunciado = ""
+    problema = ""
+    fato_verificado = ""
+    recomendacao = ""
+    justificativa_recomendacao = ""
+    opcoes: list[dict[str, Any]] = []
+    vistos: set[str] = set()
+    ultimo_campo = ""
+    for linha in linhas:
+        bruta = linha.strip()
+        if not bruta:
+            continue
+        normal = _normalizar_linha_codar(linha)
+        if not normal:
+            continue
+        casou_pergunta = _RE_PERGUNTA_LINHA.match(normal)
+        if casou_pergunta:
+            if not enunciado:
+                enunciado = casou_pergunta.group(1).strip()
+            ultimo_campo = "enunciado"
+            continue
+        casou_campo = _RE_CAMPO_PERGUNTA.match(normal)
+        if casou_campo:
+            rotulo = casou_campo.group(1).strip().lower()
+            valor = casou_campo.group(2).strip()
+            if rotulo == "problema":
+                problema = valor
+                ultimo_campo = "problema"
+            elif rotulo.startswith("fato"):
+                fato_verificado = valor
+                ultimo_campo = "fato"
+            elif rotulo.startswith("recomenda"):
+                recomendacao, justificativa_recomendacao = (
+                    _extrair_recomendacao_entrevista(valor)
+                )
+                ultimo_campo = "recomendacao"
+            else:
+                ultimo_campo = rotulo
+            continue
+        casou_opcao = _RE_OPCAO_CODIFICADA.match(normal)
+        if casou_opcao:
+            letra = (
+                casou_opcao.group(1)
+                or casou_opcao.group(2)
+                or casou_opcao.group(3)
+                or ""
+            ).upper()
+            if not letra or letra in vistos:
+                continue
+            resto = casou_opcao.group(4).strip()
+            partes = _RE_OBS_INLINE.split(resto, maxsplit=1)
+            texto_opcao = partes[0].strip()
+            observacao = partes[1].strip() if len(partes) > 1 else ""
+            livre = bool(_RE_OPCAO_LIVRE.search(texto_opcao))
+            opcoes.append(
+                {
+                    "letra": letra,
+                    "texto": texto_opcao,
+                    "pros": "",
+                    "contras": "",
+                    "risco": "",
+                    "observacao": observacao,
+                    "livre": livre,
+                }
+            )
+            vistos.add(letra)
+            ultimo_campo = "opcao"
+            continue
+        casou_sub = _RE_SUBCAMPO_OPCAO.match(normal)
+        if casou_sub and opcoes:
+            campo = casou_sub.group(1).strip().lower()
+            valor = casou_sub.group(2).strip()
+            atual = opcoes[-1]
+            if campo.startswith("pr"):
+                atual["pros"] = valor
+            elif campo.startswith("contras"):
+                atual["contras"] = valor
+            elif campo.startswith("risco"):
+                atual["risco"] = valor
+            elif campo.startswith("trade"):
+                atual["observacao"] = valor
+            else:
+                atual["observacao"] = valor
+            ultimo_campo = campo
+            continue
+        # continuação simples de campos textuais quebrados em várias linhas
+        if ultimo_campo == "problema" and not normal.startswith("[") and not normal.startswith("-"):
+            problema = (problema + " " + normal).strip()
+        elif ultimo_campo == "fato" and not normal.startswith("[") and not normal.startswith("-"):
+            fato_verificado = (fato_verificado + " " + normal).strip()
+        elif ultimo_campo == "enunciado" and not normal.startswith("[") and not normal.startswith("-"):
+            enunciado = (enunciado + " " + normal).strip()
+    if len(opcoes) < 2:
+        return None
+    if not enunciado:
+        for linha in linhas:
+            limpa = linha.strip().strip("#*- ").strip()
+            if limpa and not _RE_OPCAO_CODIFICADA.match(_normalizar_linha_codar(linha)):
+                enunciado = limpa
+                break
+    return PerguntaEntrevista(
+        enunciado=enunciado or "Escolha uma opção",
+        opcoes=tuple(OpcaoEntrevista(**item) for item in opcoes),
+        problema=problema,
+        fato_verificado=fato_verificado,
+        recomendacao=recomendacao,
+        justificativa_recomendacao=justificativa_recomendacao,
+    )
+
+
+def renderizar_pergunta_entrevista(pergunta: PerguntaEntrevista) -> str:
+    linhas = [f"[PERGUNTA] {pergunta.enunciado}"]
+    if pergunta.problema:
+        linhas.extend(["", "Problema:", f"  {pergunta.problema}"])
+    if pergunta.fato_verificado:
+        linhas.extend(["", "Fato verificado:", f"  {pergunta.fato_verificado}"])
+    if pergunta.opcoes:
+        linhas.extend(["", "Alternativas:"])
+        for opcao in pergunta.opcoes:
+            linhas.append(f"  [{opcao.letra}] {opcao.texto}")
+            if opcao.pros:
+                linhas.append(f"      + Prós: {opcao.pros}")
+            if opcao.contras:
+                linhas.append(f"      - Contras: {opcao.contras}")
+            if opcao.risco:
+                linhas.append(f"      ! Risco Adversarial: {opcao.risco}")
+            if opcao.observacao:
+                linhas.append(
+                    f"      ± Justificativa/Observação: {opcao.observacao}"
+                )
+    if pergunta.recomendacao:
+        sufixo = (
+            f" — {pergunta.justificativa_recomendacao}"
+            if pergunta.justificativa_recomendacao
+            else ""
+        )
+        linhas.extend(
+            [
+                "",
+                f"★ Recomendação: [{pergunta.recomendacao}]{sufixo}",
+            ]
+        )
+    linhas.extend(
+        [
+            "",
+            "Comandos: A/B/C escolher (ex.: B: sua observação) | "
+            "R/Enter aceitar recomendação única | texto livre para [L] | "
+            "? inspecionar | V <arquivo:linha> | P pausar | /finalizar concluir",
+        ]
+    )
+    return "\n".join(linhas)
+
+
+def interpretar_resposta_entrevista(
+    bruto: str, pergunta: PerguntaEntrevista
+) -> RespostaEntrevista:
+    texto = str(bruto or "").strip()
+    mapa = {opcao.letra: opcao for opcao in pergunta.opcoes}
+
+    def _texto_recomendacao(observacao: str = "") -> Optional[RespostaEntrevista]:
+        letra = pergunta.recomendacao
+        if not letra or letra not in mapa:
+            return None
+        opcao = mapa[letra]
+        extra = (
+            f" — observação/justificativa: {observacao}" if observacao else ""
+        )
+        return RespostaEntrevista(
+            True,
+            texto_para_agente=(
+                f"Opção {letra}: {opcao.texto}{extra} — "
+                "recomendação única aceita"
+            ),
+        )
+
+    if not texto:
+        aceite = _texto_recomendacao() if pergunta.recomendacao else None
+        if aceite is not None:
+            return aceite
+        return RespostaEntrevista(
+            False, erro="resposta vazia sem recomendação única"
+        )
+    if re.search(r"\btalvez\b", texto, re.IGNORECASE):
+        return RespostaEntrevista(
+            False, erro="resposta indecisa ('talvez'): escolha explicitamente uma opção"
+        )
+    for casou in _RE_AMBIGUIDADE_ENTREVISTA.finditer(texto):
+        esquerda = casou.group(1).upper()
+        direita = casou.group(2).upper()
+        if esquerda in mapa and direita in mapa and esquerda != direita:
+            return RespostaEntrevista(
+                False, erro="resposta ambígua: escolha uma única opção"
+            )
+    if texto.upper() == "R":
+        aceite = _texto_recomendacao() if pergunta.recomendacao else None
+        if aceite is not None:
+            return aceite
+        return RespostaEntrevista(
+            False, erro="R exige recomendação única declarada na pergunta"
+        )
+    letra: Optional[str] = None
+    resto = ""
+    casou_bracket = re.match(r"^\s*\[([A-Za-z])\]\s*(.*)$", texto)
+    casou_paren = re.match(r"^\s*([A-Za-z])\)\s*(.*)$", texto)
+    if casou_bracket:
+        letra = casou_bracket.group(1).upper()
+        resto = casou_bracket.group(2).strip()
+    elif casou_paren:
+        letra = casou_paren.group(1).upper()
+        resto = casou_paren.group(2).strip()
+    else:
+        casou_exata = re.match(r"^\s*([A-Za-z])\s*$", texto)
+        if casou_exata:
+            letra = casou_exata.group(1).upper()
+        else:
+            casou_obs = re.match(
+                r"^\s*([A-Za-z])\s*[:;,—–|-]\s*(.+)$", texto
+            )
+            if casou_obs:
+                letra = casou_obs.group(1).upper()
+                resto = casou_obs.group(2).strip()
+            else:
+                casou_maiuscula = re.match(r"^\s*([A-Z])\s+(.+)$", texto)
+                if casou_maiuscula and casou_maiuscula.group(1).upper() in mapa:
+                    letra = casou_maiuscula.group(1).upper()
+                    resto = casou_maiuscula.group(2).strip()
+    if letra is not None:
+        if letra not in mapa:
+            return RespostaEntrevista(
+                False,
+                erro=(
+                    f"opção não reconhecida: {letra}. Use uma das opções exibidas "
+                    "ou escreva diretamente o texto livre."
+                ),
+            )
+        resto = resto.lstrip(":;,—–|- ").strip()
+        opcao = mapa[letra]
+        if opcao.livre:
+            if resto:
+                return RespostaEntrevista(
+                    True,
+                    texto_para_agente=f"Resposta livre do operador: {resto}",
+                )
+            return RespostaEntrevista(
+                False,
+                erro=(
+                    "opção de texto livre sem conteúdo: descreva o texto livre "
+                    "ou responda diretamente."
+                ),
+            )
+        observacao = (
+            f" — observação/justificativa: {resto}" if resto else ""
+        )
+        return RespostaEntrevista(
+            True,
+            texto_para_agente=f"Opção {letra}: {opcao.texto}{observacao}",
+        )
+    return RespostaEntrevista(
+        True, texto_para_agente=f"Resposta livre do operador: {texto}"
+    )
+
+
 def _formatar_turno_historico(turno: TurnoConcepcao) -> str:
     variant = turno.variant if turno.variant is not None else "padrão"
     return "\n".join(
@@ -1603,7 +1959,7 @@ class SessaoConcepcao:
                 "Envie o texto completo da diretriz na próxima linha.",
                 solicitar_edicao=True,
             )
-        if texto == "/pausar":
+        if texto in ("/pausar", "P"):
             self.status = "PAUSADA"
             self.salvar()
             return ResultadoComandoLocal(
@@ -1813,6 +2169,7 @@ def cmd_conceber(
     ultimo_codigo = 0
     finalizada = False
     pendente = args.pedido
+    pergunta_pendente: Optional[PerguntaEntrevista] = None
     try:
         while True:
             bruto = pendente if pendente is not None else _proximo()
@@ -1824,7 +2181,7 @@ def cmd_conceber(
                 resultado_edicao = sessao.definir_rascunho(linha)
                 _emitir(saida, resultado_edicao.saida)
                 continue
-            if not linha.strip():
+            if not linha.strip() and pergunta_pendente is None:
                 continue
             comando = sessao.processar_comando_local(linha)
             if comando.tipo != "texto":
@@ -1876,8 +2233,18 @@ def cmd_conceber(
                         return resultado.codigo
                     continue
                 continue
+            linha_para_agente = linha
+            if pergunta_pendente is not None:
+                resposta_opcao = interpretar_resposta_entrevista(
+                    linha, pergunta_pendente
+                )
+                if not resposta_opcao.ok:
+                    _emitir(saida, f"[RECUSADA] {resposta_opcao.erro}")
+                    continue
+                linha_para_agente = resposta_opcao.texto_para_agente
+                pergunta_pendente = None
             try:
-                turno = sessao.executar_turno(linha)
+                turno = sessao.executar_turno(linha_para_agente)
             except ViolacaoReadOnlyError as exc:
                 if exc.violacoes:
                     reverter_arquivos(raiz, exc.violacoes)
@@ -1903,10 +2270,29 @@ def cmd_conceber(
                 sessao.salvar()
                 _emitir(saida, "Sessão interrompida e pausada; retome com --retomar.")
                 return 130
-            _emitir(
-                saida,
-                sanitizar_texto_airlock(turno.resposta, cfg.airlock),
+            resposta_sanitizada = sanitizar_texto_airlock(
+                turno.resposta, cfg.airlock
             )
+            pergunta_pendente = parsear_pergunta_estruturada(
+                resposta_sanitizada
+            )
+            if pergunta_pendente is not None:
+                _emitir(
+                    saida,
+                    renderizar_pergunta_entrevista(pergunta_pendente),
+                )
+            else:
+                _emitir(saida, resposta_sanitizada)
+            if (
+                pergunta_pendente is None
+                and _contem_secoes_completas(resposta_sanitizada)
+            ):
+                _emitir(
+                    saida,
+                    "[RASCUNHO COMPLETO] A resposta contém uma diretriz completa. "
+                    "Digite /finalizar para rodar o linter e gravar a diretriz "
+                    "ativa (ou /rascunho, /editar, /pausar).",
+                )
     except KeyboardInterrupt:
         if sessao.status != "FINALIZADA":
             sessao.status = "PAUSADA"

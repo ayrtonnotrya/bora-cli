@@ -635,6 +635,28 @@ nome = "Verificador"
             estado_final = json.loads(caminho_sessao.read_text(encoding="utf-8"))
             self.assertEqual(estado_final["status"], "FINALIZADA")
 
+    def test_conceber_avisa_quando_rascunho_completo_aguarda_finalizacao(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp))
+
+            def executor(prompt: str, **kwargs):
+                return DIRETRIZ_VALIDA
+
+            saida = io.StringIO()
+            codigo = cmd_conceber(
+                [],
+                projeto=projeto,
+                executor=executor,
+                entrada=["Quero entregar a diretriz", "/pausar"],
+                saida=saida,
+            )
+            self.assertEqual(codigo, 0)
+            texto = saida.getvalue()
+            self.assertIn("[RASCUNHO COMPLETO]", texto)
+            self.assertIn("Digite /finalizar", texto)
+            estado = json.loads(caminho_sessao_conceber(projeto).read_text())
+            self.assertIn("Entregáveis e Comportamentos Observáveis", estado["rascunho"])
+
     def test_comandos_locais_e_pausa(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = _criar_projeto(Path(tmp))
@@ -669,6 +691,176 @@ nome = "Verificador"
             estado = json.loads(caminho_sessao_conceber(projeto).read_text())
             self.assertEqual(estado["status"], "PAUSADA")
             self.assertEqual(estado["rascunho"], "# Diretriz Manual")
+
+    def test_prompt_entrevistador_exige_clareza_e_formato_codar(self) -> None:
+        prompt = carregar_prompt_estatico()
+        normalizado = " ".join(prompt.split())
+        self.assertIn(
+            "Clareza e simplicidade são critérios obrigatórios", normalizado
+        )
+        self.assertIn("linguagem simples, direta e fácil de entender", normalizado)
+        self.assertIn("[PERGUNTA]", prompt)
+        self.assertIn("**Problema:**", prompt)
+        self.assertIn("**Fato verificado:**", prompt)
+        self.assertIn("**Prós:**", prompt)
+        self.assertIn("**Contras:**", prompt)
+        self.assertIn("**Justificativa/Observação:**", prompt)
+        self.assertIn("[L]** Outro (texto livre)", prompt)
+        self.assertIn("**Recomendação:**", prompt)
+        self.assertIn("não repita perguntas já respondidas", normalizado)
+        self.assertIn(
+            "uma única pergunta de decisão", normalizado
+        )
+
+    def test_conceber_pergunta_estilo_codar_com_pros_contras_e_recomendacao(self) -> None:
+        pergunta_texto = (
+            "[PERGUNTA] Qual formato final devo entregar?\n"
+            "**Problema:** A diretoria precisa de um arquivo unico para revisao.\n"
+            "**Fato verificado:** O rascunho esta em modelo/relatorio.md:1.\n"
+            "**Alternativas:**\n"
+            "- **[A]** PDF em saida/relatorio.pdf\n"
+            "  - **Prós:** pronto para impressao\n"
+            "  - **Contras:** exige conversao\n"
+            "  - **Justificativa/Observação:** atende a diretoria\n"
+            "- **[B]** Markdown em saida/relatorio.md\n"
+            "  - **Prós:** simples de editar\n"
+            "  - **Contras:** menos formal\n"
+            "- **[L]** Outro (texto livre) — descreva com suas palavras\n"
+            "**Recomendação:** [A] — entrega pronta e fiel ao rascunho"
+        )
+        pergunta = mod_conceber.parsear_pergunta_estruturada(pergunta_texto)
+        self.assertIsNotNone(pergunta)
+        assert pergunta is not None
+        self.assertEqual(pergunta.problema, "A diretoria precisa de um arquivo unico para revisao.")
+        self.assertIn("modelo/relatorio.md:1", pergunta.fato_verificado)
+        self.assertEqual(pergunta.recomendacao, "A")
+        self.assertEqual(pergunta.opcoes[0].pros, "pronto para impressao")
+        self.assertEqual(pergunta.opcoes[0].contras, "exige conversao")
+        self.assertEqual(pergunta.opcoes[0].observacao, "atende a diretoria")
+        self.assertTrue(pergunta.opcoes[-1].livre)
+        livre = mod_conceber.interpretar_resposta_entrevista(
+            "L: pdf a4 resumido", pergunta
+        )
+        self.assertTrue(livre.ok)
+        self.assertIn("pdf a4 resumido", livre.texto_para_agente)
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp))
+            prompts: list[str] = []
+
+            def executor(prompt: str, **kwargs):
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    return pergunta_texto
+                return "Certo, próximo passo."
+
+            saida = io.StringIO()
+            codigo = cmd_conceber(
+                [],
+                projeto=projeto,
+                executor=executor,
+                entrada=["Quero PDF", "A: manter 4 paginas", "/pausar"],
+                saida=saida,
+            )
+            self.assertEqual(codigo, 0)
+            self.assertEqual(len(prompts), 2)
+            self.assertIn(
+                "Opção A: PDF em saida/relatorio.pdf", prompts[1]
+            )
+            self.assertIn("observação/justificativa: manter 4 paginas", prompts[1])
+            texto_saida = saida.getvalue()
+            self.assertIn("[PERGUNTA] Qual formato final devo entregar?", texto_saida)
+            self.assertIn("Problema:", texto_saida)
+            self.assertIn("Fato verificado:", texto_saida)
+            self.assertIn("+ Prós: pronto para impressao", texto_saida)
+            self.assertIn("- Contras: exige conversao", texto_saida)
+            self.assertIn(
+                "Justificativa/Observação: atende a diretoria", texto_saida
+            )
+            self.assertIn("★ Recomendação: [A]", texto_saida)
+            self.assertIn("Comandos:", texto_saida)
+
+    def test_conceber_enter_ou_r_aceita_recomendacao_unica(self) -> None:
+        pergunta_texto = (
+            "[PERGUNTA] Qual formato final?\n"
+            "**Problema:** Ha duas opcoes possiveis.\n"
+            "**Fato verificado:** O rascunho esta em modelo/relatorio.md:1.\n"
+            "- **[A]** PDF em saida/relatorio.pdf\n"
+            "  - **Prós:** pronto para impressao\n"
+            "  - **Contras:** exige conversao\n"
+            "- **[B]** Markdown em saida/relatorio.md\n"
+            "  - **Prós:** simples de editar\n"
+            "  - **Contras:** menos formal\n"
+            "- **[L]** Outro (texto livre)\n"
+            "**Recomendação:** [B] — manter o rascunho editavel"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp))
+            prompts: list[str] = []
+
+            def executor(prompt: str, **kwargs):
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    return pergunta_texto
+                return "ok"
+
+            saida = io.StringIO()
+            codigo = cmd_conceber(
+                [],
+                projeto=projeto,
+                executor=executor,
+                entrada=["Quero o documento", "", "R", "/pausar"],
+                saida=saida,
+            )
+            # O Enter ja aceitou a recomendacao unica e avancou o turno.
+            self.assertEqual(codigo, 0)
+            self.assertGreaterEqual(len(prompts), 2)
+            self.assertIn("Opção B: Markdown em saida/relatorio.md", prompts[1])
+            self.assertIn("recomendação única aceita", prompts[1])
+            direta = mod_conceber.interpretar_resposta_entrevista(
+                "R",
+                mod_conceber.parsear_pergunta_estruturada(pergunta_texto),
+            )
+            self.assertTrue(direta.ok)
+            self.assertIn("Opção B:", direta.texto_para_agente)
+
+
+    def test_conceber_multipla_escolha_recusa_ambigua_e_aceita_texto_livre(self) -> None:
+        pergunta_texto = (
+            "[PERGUNTA] Qual formato final?\n"
+            "[A] PDF em saida/relatorio.pdf — observação: atende a diretoria\n"
+            "[B] Markdown em saida/relatorio.md — observação: mais simples\n"
+            "[L] Outro (texto livre) — descreva com suas palavras"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = _criar_projeto(Path(tmp))
+            prompts: list[str] = []
+
+            def executor(prompt: str, **kwargs):
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    return pergunta_texto
+                return "ok"
+
+            saida = io.StringIO()
+            codigo = cmd_conceber(
+                [],
+                projeto=projeto,
+                executor=executor,
+                entrada=[
+                    "Quero documento",
+                    "A ou B",
+                    "pdf a4 em saida/relatorio.pdf",
+                    "/pausar",
+                ],
+                saida=saida,
+            )
+            self.assertEqual(codigo, 0)
+            self.assertEqual(len(prompts), 2)
+            self.assertIn(
+                "Resposta livre do operador: pdf a4 em saida/relatorio.pdf",
+                prompts[1],
+            )
+            self.assertIn("[RECUSADA]", saida.getvalue())
 
     def test_sessao_canonica_concepcao_e_retoma_legado(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
