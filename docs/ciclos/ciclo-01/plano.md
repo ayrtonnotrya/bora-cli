@@ -113,7 +113,7 @@
   - `bora/core/visual.py`: backend **SVG** nativo via `xml.etree.ElementTree` detectando `CANVAS_OVERFLOW` (elementos fora do `viewBox`), `TEXT_COLLISION` (caixas aproximadas sobrepostas) e `MICRO_FONT`, com renderização PNG opcional via `resvg`; backend **PDF** via binários opcionais `poppler-utils` (`pdfinfo`, `pdftotext`, `pdftoppm`) e `diff-pdf`, detectando página vazia, corte/erro e regressão visual contra baseline do ciclo (`radiografia-baseline-ciclo-XX.md`, sanitizada pelo Airlock, com `ENVELOPE_DTC_011` e retenção apenas do ciclo atual e anterior).
   - `bora/core/eval_pack.py`: `avaliar_pack_deterministico(pack, fixtures_dir)` roda a 0 tokens `validar_pack`, pré-gates e sensores sobre subpastas `limpa/` (exigindo zero bloqueios) e `defeitos/*/` (cada uma declarando em `esperado.toml` qual selo/regra deve disparar `BLOQUEADO`/`ALERTA`), retornando código 2 em qualquer falso negativo ou falso positivo.
   - Comando: `python3 -m unittest tests.test_packs_sensores_visual -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-006 — feat(core): implementar diretriz, linter e fase 0 conceber
 
