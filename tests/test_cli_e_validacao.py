@@ -385,6 +385,25 @@ class TestDoctor(unittest.TestCase):
             )
             self.assertEqual(codigo_sem_flag, 0, saida_sem)
 
+    def test_doctor_agente_cli_com_template_e_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projeto = Path(tmp)
+            _criar_pack(projeto)
+            inicializar_projeto(projeto, "demo")
+            template = f'{sys.executable} run --dir {projeto} --modo "teste com espaco"'
+            (projeto / ".bora.toml").write_text(
+                "[dominio]\n"
+                'pack = "demo"\n'
+                f"agente_cli = {json.dumps(template)}\n",
+                encoding="utf-8",
+            )
+            codigo, saida, _ = _rodar_cli(
+                ["doctor", "--projeto", str(projeto)]
+            )
+            self.assertEqual(codigo, 0, saida)
+            self.assertIn("[OK] agente_cli", saida)
+            self.assertNotIn("binário não encontrado", saida)
+
     def test_doctor_falha_config_invalida_durabilidade_e_agente(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = Path(tmp)

@@ -7,6 +7,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import sys
 from dataclasses import dataclass
@@ -238,16 +239,38 @@ def diagnosticar(
     elif not agente:
         _adb("agente_cli", STATUS_INFO, "não configurado em [dominio].agente_cli")
     else:
-        if shutil.which(agente) is None:
-            _adb("agente_cli", STATUS_FALHA, f"binário não encontrado: {agente}")
-        else:
-            check = executar_ferramenta_opcional(
-                agente, ["--version"], cwd=raiz, timeout=TIMEOUT_AGENTE_S
+        try:
+            partes_agente = shlex.split(agente)
+        except ValueError as exc:
+            _adb(
+                "agente_cli",
+                STATUS_FALHA,
+                f"template inválido em [dominio].agente_cli: {exc}",
             )
-            if check.status == STATUS_FERRAMENTA_AUSENTE:
-                _adb("agente_cli", STATUS_FALHA, f"binário não encontrado: {agente}")
+            partes_agente = []
+        if partes_agente:
+            executavel = partes_agente[0]
+            if shutil.which(executavel) is None:
+                _adb(
+                    "agente_cli",
+                    STATUS_FALHA,
+                    f"binário não encontrado: {executavel}",
+                )
             else:
-                _adb("agente_cli", STATUS_OK, agente)
+                check = executar_ferramenta_opcional(
+                    executavel,
+                    ["--version"],
+                    cwd=raiz,
+                    timeout=TIMEOUT_AGENTE_S,
+                )
+                if check.status == STATUS_FERRAMENTA_AUSENTE:
+                    _adb(
+                        "agente_cli",
+                        STATUS_FALHA,
+                        f"binário não encontrado: {executavel}",
+                    )
+                else:
+                    _adb("agente_cli", STATUS_OK, agente)
 
     nome_pack = str(pack_nome or cfg.dominio.pack or "").strip()
     pack_eff = pack

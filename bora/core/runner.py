@@ -802,22 +802,99 @@ def _parametros_dominio(
     return cfg, arquivos, agente
 
 
-def _localizar_credencial(
+def _raizes_xdg_data() -> tuple[Path, ...]:
+    raizes: list[Path] = []
+    valor_env = os.environ.get("XDG_DATA_HOME", "").strip()
+    if valor_env:
+        raizes.append(Path(os.path.expanduser(valor_env)))
+    padrao = Path.home() / ".local" / "share"
+    if all(
+        os.path.normpath(os.path.abspath(str(item)))
+        != os.path.normpath(os.path.abspath(str(padrao)))
+        for item in raizes
+    ):
+        raizes.append(padrao)
+    return tuple(raizes)
+
+
+def _caminho_absoluto_norm(path: Union[str, Path]) -> Path:
+    return Path(os.path.normpath(os.path.abspath(os.path.expanduser(str(path)))))
+
+
+def _relativo_sob_raiz(caminho: Path, raiz: Path) -> Optional[Path]:
+    try:
+        rel = caminho.relative_to(raiz)
+    except ValueError:
+        return None
+    if not rel.parts:
+        return None
+    return rel
+
+
+def _resolver_credencial(
     projeto: Path, rel: str
-) -> Optional[Path]:
-    bruto = os.path.expanduser(rel)
-    caminho = Path(bruto)
-    if caminho.is_absolute():
-        return caminho if caminho.is_file() else None
+) -> tuple[Optional[Path], Path]:
+    bruto = str(rel).strip()
+    raizes = _raizes_xdg_data()
+    for prefixo in ("$XDG_DATA_HOME/", "${XDG_DATA_HOME}/"):
+        if bruto.startswith(prefixo):
+            resto = bruto[len(prefixo):]
+            partes_resto = [
+                parte
+                for parte in Path(resto).parts
+                if parte not in ("", ".", "/")
+            ]
+            if not partes_resto or ".." in partes_resto:
+                rel_dest = Path(Path(resto).name or "credencial")
+            else:
+                rel_dest = Path(*partes_resto)
+            resto_seguro = Path(*partes_resto) if partes_resto and ".." not in partes_resto else Path(Path(resto).name)
+            for raiz in raizes:
+                candidato = raiz / resto_seguro
+                if candidato.is_file():
+                    return candidato, rel_dest
+            return None, rel_dest
+    expandido = _caminho_absoluto_norm(bruto)
+    if Path(os.path.expanduser(bruto)).is_absolute():
+        if not expandido.is_file():
+            return None, Path(expandido.name)
+        for raiz in raizes:
+            raiz_norm = _caminho_absoluto_norm(raiz)
+            rel_sob = _relativo_sob_raiz(expandido, raiz_norm)
+            if rel_sob is not None:
+                return expandido, rel_sob
+        return expandido, Path(expandido.name)
+    rel_path = Path(bruto)
+    partes = [parte for parte in rel_path.parts if parte not in ("", ".")]
+    if any(parte == ".." for parte in partes):
+        return None, Path(rel_path.name)
+    rel_dest = Path(*partes) if partes else Path(rel_path.name)
+    if len(partes) >= 3 and partes[:2] == [".local", "share"]:
+        resto = Path(*partes[2:])
+        for raiz in raizes:
+            candidato = raiz / resto
+            if candidato.is_file():
+                return candidato, resto
+        candidato_home = Path.home() / Path(*partes)
+        if candidato_home.is_file():
+            return candidato_home, resto
     candidatos = [
-        projeto / caminho,
-        Path.home() / caminho,
-        Path.home() / ".config" / caminho,
+        Path(projeto) / rel_path,
+        Path.home() / rel_path,
+        Path.home() / ".config" / rel_path,
+        *(raiz / rel_path for raiz in raizes),
     ]
     for candidato in candidatos:
         if candidato.is_file():
-            return candidato
-    return None
+            return candidato, rel_dest
+    return None, rel_dest
+
+
+def _localizar_credencial(
+    projeto: Path, rel: str
+) -> Optional[Path]:
+    origem, _destino = _resolver_credencial(projeto, rel)
+    return origem
 
 
 def _copiar_credenciais(
@@ -827,20 +904,9 @@ def _copiar_credenciais(
 ) -> tuple[str, ...]:
     copiadas: list[str] = []
     for rel in arquivos:
-        origem = _localizar_credencial(projeto, str(rel))
+        origem, rel_dest = _resolver_credencial(projeto, str(rel))
         if origem is None:
             continue
-        rel_path = Path(str(rel))
-        if rel_path.is_absolute():
-            rel_dest = Path(rel_path.name)
-        else:
-            partes = [
-                parte for parte in rel_path.parts if parte not in ("", ".")
-            ]
-            if not partes or any(parte == ".." for parte in partes):
-                rel_dest = Path(rel_path.name)
-            else:
-                rel_dest = Path(*partes)
         destino = base / rel_dest
         destino.parent.mkdir(parents=True, exist_ok=True)
         for pai in [destino.parent, *destino.parent.parents]:

@@ -308,6 +308,71 @@ class TestAmbienteAgente(unittest.TestCase):
                 self.assertEqual(ambiente.agente_cli, "agente-exemplo")
             self.assertFalse(base.exists())
 
+    def test_credencial_kilo_auth_json_em_xdg_data_home_e_mapeamento(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home"
+            xdg = base / "xdg"
+            home.mkdir()
+            xdg.mkdir()
+            projeto = base / "projeto"
+            projeto.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": str(home), "XDG_DATA_HOME": str(xdg)},
+                clear=False,
+            ):
+                auth = xdg / "kilo" / "auth.json"
+                auth.parent.mkdir(parents=True)
+                auth.write_text('{"token": "xdg"}', encoding="utf-8")
+                (projeto / ".bora.toml").write_text(
+                    "[dominio]\n"
+                    'arquivos_credencial = ["kilo/auth.json"]\n',
+                    encoding="utf-8",
+                )
+                with ambiente_agente(projeto) as ambiente:
+                    copiada = Path(ambiente["XDG_DATA_HOME"]) / "kilo" / "auth.json"
+                    self.assertTrue(copiada.is_file())
+                    self.assertEqual(copiada.read_text(encoding="utf-8"), '{"token": "xdg"}')
+                (projeto / ".bora.toml").write_text(
+                    "[dominio]\n"
+                    'arquivos_credencial = ["$XDG_DATA_HOME/kilo/auth.json"]\n',
+                    encoding="utf-8",
+                )
+                with ambiente_agente(projeto) as ambiente:
+                    copiada = Path(ambiente["XDG_DATA_HOME"]) / "kilo" / "auth.json"
+                    self.assertTrue(copiada.is_file())
+                    self.assertFalse(
+                        (Path(ambiente["XDG_DATA_HOME"]) / "auth.json").exists()
+                    )
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_DATA_HOME", None)
+                padrao = home / ".local" / "share" / "kilo" / "auth.json"
+                padrao.parent.mkdir(parents=True)
+                padrao.write_text('{"token": "padrao"}', encoding="utf-8")
+                (projeto / ".bora.toml").write_text(
+                    "[dominio]\n"
+                    'arquivos_credencial = ["kilo/auth.json"]\n',
+                    encoding="utf-8",
+                )
+                with ambiente_agente(projeto) as ambiente:
+                    copiada = Path(ambiente["XDG_DATA_HOME"]) / "kilo" / "auth.json"
+                    self.assertTrue(copiada.is_file())
+                    self.assertEqual(copiada.read_text(encoding="utf-8"), '{"token": "padrao"}')
+                (projeto / ".bora.toml").write_text(
+                    "[dominio]\n"
+                    'arquivos_credencial = ["~/.local/share/kilo/auth.json"]\n',
+                    encoding="utf-8",
+                )
+                with ambiente_agente(projeto) as ambiente:
+                    copiada = Path(ambiente["XDG_DATA_HOME"]) / "kilo" / "auth.json"
+                    self.assertTrue(copiada.is_file())
+                    self.assertFalse(
+                        (Path(ambiente["XDG_DATA_HOME"]) / "auth.json").exists()
+                    )
+
     def test_duas_instancias_paralelas_isolam_xdg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             projeto = Path(tmp)
