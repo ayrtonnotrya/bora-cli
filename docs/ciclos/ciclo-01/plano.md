@@ -126,7 +126,7 @@
   - `bora/core/conceber.py`: gera **Semente Congelada** (0 tokens, ≤ `max_semente_bytes`, default 25 KiB): árvore resumida profundidade 2–3, mapa estático de artefatos do pack, índice de Cláusulas Pétreas, últimos 15 commits/manifestos e registro de `--insumo` em `evidencias/`. Orquestra turnos read-only (Read-Only Guard ativo) com **protocolo universal cache-first** (`_concepcao_sessao.json` atômico e retomável via `--retomar`): prefixo byte-estável `[Prompt Estático] + [Semente Congelada] + [Histórico Append-Only Turnos 1..N-1] + [Resposta Atual]`, compactação explícita se histórico > `max_historico_bytes` (60 KiB), `--variant low` nos turnos de entrevista e esforço padrão na síntese final, aceleração opcional via `sessao_dir`/`--file` quando o template suportar. Comandos locais no terminal: `V <arquivo:linha>`, `? <inspecionar>`, `/rascunho`, `/editar`, `/pausar`, `/finalizar`. Ao finalizar, executa `validar_qualidade_diretriz` e só grava após confirmação humana.
   - Prompt `01-entrevistador-diretriz.md` 100% agnóstico de domínio e PT-BR.
   - Comando: `python3 -m unittest tests.test_diretriz_conceber -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-007 — feat(core): implementar fases 1 a 3 e cadeia legislativa
 
