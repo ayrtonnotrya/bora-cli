@@ -141,7 +141,7 @@
   - `normatizar.py`: preserva todos os IDs históricos, aplica substituição explícita (`Alterada`/`Revogada`), restaura saídas e salva rascunho em falha, multi-desbloqueio pétreo e valida **Elo 1 (Pauta ↔ Decreto)** e **Elo 2 (Decreto ↔ NORMATIVA)** fail-closed.
   - `planejar.py` e `validar_plano.py`: prioridade de contexto `P1 (Ata/Fatos/Vedações) > P2 (Lei Nova) > P3 (Lei Antiga Ativa, excluindo Revogada) > P4 (Dossiê)` compactando por cabeçalhos `###` sem sumir com IDs; pipeline `3A->3B->3C` (com fallback monolítico), `ESCALAR_DECISOR` (`[R]`/`[D]`), preservação do plano anterior antes de regenerar; número de revisores conforme `--cerimonia` (0 no `rapido` com bloqueio se >2 etapas ou tocar Pétreas, 1 no `enxuto`, 3 no `completo`); **importação híbrida transacional** sob `petreas.lock` único (prompts na ordem `1: Deliberação`, `2: Delta`, `3: Plano`; proíbe inferência pelo plano; pré-imagem remove arquivos recém-criados em falha; grava `NORMATIVA.md` por último; `--aprovar-gate` declara `autoaprovação do operador`); **Elo 3** bloqueia omissão de Lei Nova, `DOS` vedado, norma revogada e alteração de `.gitignore`/`evidencias/` sem autorização expressa; contagem de atomicidade baseada nas `extensoes_producao`/`diretorios_producao` do pack.
   - Comando: `python3 -m unittest tests.test_fases_1_a_3 -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-008 — feat(core): implementar fases 4 e 5, caderno html e rastrear
 
