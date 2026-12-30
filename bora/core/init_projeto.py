@@ -234,6 +234,7 @@ class _SelecaoAgente:
     agente_cli: str = ""
     arquivos_credencial: tuple[str, ...] = ()
     origem: str = ""
+    gravado_agora: bool = False
 
 
 def _perguntar(
@@ -451,8 +452,8 @@ def _selecionar_agente(
         _gravar_config_global(
             selecao.agente_cli, selecao.arquivos_credencial
         )
-        return replace(selecao, origem="global")
-    return replace(selecao, origem="local")
+        return replace(selecao, origem="global", gravado_agora=True)
+    return replace(selecao, origem="local", gravado_agora=False)
 
 
 def _resultado_configuracao_agente(
@@ -553,8 +554,11 @@ def _resultado_configuracao_agente(
     acoes: tuple[str, ...] = ()
     if selecao.origem == "global":
         caminho = caminho_config_global()
-        arquivos = (str(caminho),)
-        acoes = (f"gravar config global {caminho}",)
+        if selecao.gravado_agora:
+            arquivos = (str(caminho),)
+            acoes = (f"gravar config global {caminho}",)
+        else:
+            acoes = (f"manter config global existente {caminho}",)
     else:
         avisos.append(
             "agente escolhido para uso local; para persistir use --configurar-agente em um projeto com pack"

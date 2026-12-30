@@ -394,6 +394,8 @@ class TestInitProjeto(unittest.TestCase):
                 self.assertIn("kilo run", conteudo_global)
                 self.assertIn("opencode-go/deepseek-v4.1-flash", conteudo_global)
                 self.assertIn("kilo/auth.json", conteudo_global)
+                self.assertIn("{prompt}", conteudo_global)
+                self.assertNotIn("--prompt", conteudo_global)
                 self.assertEqual(stat.S_IMODE(global_path.stat().st_mode), 0o600)
                 local_toml = (projeto / ".bora.toml").read_text(
                     encoding="utf-8"
@@ -564,6 +566,42 @@ class TestInitProjeto(unittest.TestCase):
                 self.assertIn("codex/auth.json", conteudo)
                 self.assertFalse((projeto / ".bora.toml").exists())
 
+    def test_init_configurar_agente_enter_mantem_sem_afirmar_regravar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            projeto = raiz / "projeto"
+            projeto.mkdir()
+            home = raiz / "home"
+            global_path = home / ".config" / "bora" / "config.toml"
+            global_path.parent.mkdir(parents=True)
+            original = (
+                "[dominio]\n"
+                'agente_cli = "agente-global --prompt {prompt}"\n'
+            )
+            global_path.write_text(original, encoding="utf-8")
+            with mock.patch.dict(
+                os.environ, {"HOME": str(home)}, clear=False
+            ):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                resultado = inicializar_projeto(
+                    projeto,
+                    None,
+                    configurar_agente=True,
+                    entrada=lambda prompt: "",
+                    saida=io.StringIO(),
+                )
+                self.assertTrue(resultado.ok, resultado.erros)
+                self.assertEqual(resultado.agente_origem, "global")
+                self.assertTrue(
+                    any("manter config global" in acao for acao in resultado.acoes)
+                )
+                self.assertFalse(
+                    any("gravar config global" in acao for acao in resultado.acoes)
+                )
+                self.assertEqual(
+                    global_path.read_text(encoding="utf-8"), original
+                )
+
     def test_init_configurar_agente_interativo_usa_mesmo_fluxo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             raiz = Path(tmp)
@@ -598,6 +636,23 @@ class TestInitProjeto(unittest.TestCase):
                 global_path = xdg_config / "bora" / "config.toml"
                 self.assertTrue(global_path.is_file())
                 self.assertIn("gemini-pro", global_path.read_text(encoding="utf-8"))
+
+    def test_presets_agentes_sao_seguros_e_kilo_usa_prompt_posicional(self) -> None:
+        from bora.core.agentes import listar_presets_agentes
+
+        presets = listar_presets_agentes()
+        nomes = {preset.nome for preset in presets}
+        self.assertTrue({"kilo", "claude", "codex", "opencode", "gemini"} <= nomes)
+        for preset in presets:
+            with self.subTest(preset=preset.nome):
+                self.assertNotIn("$(", preset.template)
+                self.assertNotIn("`", preset.template)
+                self.assertIn("{projeto}", preset.template + " {projeto}" if preset.nome == "claude" or preset.nome == "gemini" else preset.template)
+        kilo = next(preset for preset in presets if preset.nome == "kilo")
+        self.assertIn("{prompt}", kilo.template)
+        self.assertNotIn("--prompt", kilo.template)
+        self.assertIn("{variant_flag}", kilo.template)
+        self.assertIn("{files_flags}", kilo.template)
 
     def test_init_pack_invalido_retorna_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

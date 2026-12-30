@@ -23,11 +23,11 @@ PRESETS_AGENTES: tuple[PresetAgente, ...] = (
         executavel="kilo",
         template=(
             "kilo run --dir {projeto} --model {model} "
-            "{variant_flag} {files_flags} --prompt {prompt_file}"
+            "{variant_flag} {files_flags} {prompt}"
         ),
         aceita_modelo=True,
         arquivos_credencial=("kilo/auth.json",),
-        descricao="CLI Kilo (usa arquivo de prompt e credencial XDG)",
+        descricao="CLI Kilo (prompt como mensagem posicional e credencial XDG)",
     ),
     PresetAgente(
         nome="claude",
