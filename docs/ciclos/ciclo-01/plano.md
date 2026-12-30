@@ -172,7 +172,7 @@
   - `bora/cli.py`: registra todos os subcomandos (`--version`, `init`, `conceber`, `auditar`, `consolidar`, `deliberar`, `normatizar`, `planejar`, `executar`, `fechar`, `status`, `validar`, `rastrear`, `pack`, `eval`, `visual`, `doctor`, `perfil-decisor`) com `--cerimonia`, `--escopo-diretriz`, `--desbloquear-petrea` (repetível) e `--motivo`.
   - `tests/test_cli_e_validacao.py` inclui o teste AST obrigatório (`CTN-001`) garantindo zero imports de `bora/core` para `bora/packs` e verifica todas as flags e códigos de saída (`0`, `1`, `2`, `4`, `130`), com semântica definida: `0` sucesso, `1` erro de uso/validação de argumentos, `2` bloqueio fail-closed (Airlock, validação estrita ou Cadeia de Prova), `4` trava concorrente (`CODIGO_TRAVA_CONCORRENTE`), `130` interrupção por `SIGTERM`/`Ctrl+C`.
   - Comando: `python3 -m unittest tests.test_cli_e_validacao -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-010 — feat(packs): entregar pack-relatorio piloto e golden fixtures
 
@@ -188,7 +188,7 @@
   - Todos os prompts e `SKILL.md` em PT-BR e 100% agnósticos de projeto específico.
   - `tests/test_pack_relatorio.py` executa `bora pack validar relatorio` e `bora eval --deterministico --pack relatorio` (comprovando fixture limpa aprovada e 100% dos defeitos plantados bloqueados, incluindo `svg_overflow`) e verifica o fluxo Dado/Quando/Então de `CTN-012`: dado `fixtures/relatorio_exemplo/` com `indicadores_trimestrais.csv` e o novo rascunho `fixtures/relatorio_exemplo/modelo/relatorio.md` contendo âncora `<!-- fonte: indicadores_trimestrais.csv#linha:col -->` com valor numérico propositalmente divergente do CSV, quando `paridade_dados.py` executa sobre cópia temporária da fixture, então bloqueia com evidência exata `arquivo:linha` antes de qualquer fluxo limpo; após a correção da divergência na cópia temporária, o fluxo `bora init --pack relatorio --auto-git` → `bora doctor` → `bora validar` executado na cópia em diretório temporário retorna 0. Os arquivos pré-existentes `fixtures/relatorio_exemplo/evidencias/indicadores_trimestrais.csv` e `fixtures/relatorio_exemplo/evidencias/notas_campo.md` são apenas insumos read-only, nenhum byte sob `fixtures/relatorio_exemplo/evidencias/` é alterado, e a suíte permanece idempotente (sem `.git` aninhado nem working tree suja em `fixtures/`).
   - Comandos finais: `python3 -m compileall -q bora tests && python3 -m bora.cli pack validar relatorio && python3 -m bora.cli eval --deterministico --pack relatorio && python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ## 4. Grafo de Dependências (DAG)
 

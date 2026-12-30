@@ -1,11 +1,11 @@
 # Manifesto do Ciclo 01
 
 - **Ciclo:** 01
-- **Status:** em execução
-- **Atualizado em:** 2026-12-30T04:40:41-03:00
+- **Status:** fechado
+- **Atualizado em:** 2026-12-30T07:35:03-03:00
 - **Commit base:** 24a00f2b6887a3b60e586f4f4654e56c2beff29bc241167a2e517ca4cb86507b
-- **Commit final:** d6b96aa88ed36c4ec755d7e2e86ee656c28d33c899b4926ee60257a3a95ec0d8
-- **Plano durável:** `plano.md` (sha256: c73f4bc14c9487210263515595e1382180f0e0425b60dba8da9dacd1362e3667)
+- **Commit final:** d87b80cd299fe4f081fda75c37e320685a52c3c39406f8cc03c67c2c003fcda6
+- **Plano durável:** `plano.md` (sha256: 180978cbdd61f534115fd6a7fef6539ede9a63641356837a6bc0c0754ffcf573)
 - **Deliberação durável:** `deliberacao.md` (sha256: eb83363d2b84c78cb54d5f7df94c1d95f2ad5e2b25ff46cb6a9f02921d868161)
 
 ## Rastreabilidade das Etapas
@@ -20,8 +20,8 @@
 | ETP-006 | feat(core): implementar diretriz, linter e conceber | `7d3a0b62ff2a` | concluida |
 | ETP-007 | feat(core): implementar fases 1 a 3 e cadeia legislativa | `7fdcfe1d0071` | concluida |
 | ETP-008 | feat(core): implementar fases 4 e 5, caderno html e rastrear | `97e84a7c7f4a` | concluida |
-| ETP-009 | feat(cli): integrar validar, init, doctor, status e cli main | `d6b96aa88ed3` | pendente |
-| ETP-010 | feat(packs): entregar pack-relatorio piloto e golden fixtures | `pendente` | pendente |
+| ETP-009 | feat(cli): integrar validar, init, doctor, status e cli main | `d6b96aa88ed3` | concluida |
+| ETP-010 | feat(packs): entregar pack-relatorio piloto e golden fixtures | `d87b80cd299f` | concluida |
 
 ## Commits do Ciclo
 
@@ -34,6 +34,7 @@
 - `7fdcfe1d0071` feat(core): implementar fases 1 a 3 e cadeia legislativa
 - `97e84a7c7f4a` feat(core): implementar fases 4 e 5, caderno html e rastrear
 - `d6b96aa88ed3` feat(cli): integrar validar, init, doctor, status e cli main
+- `d87b80cd299f` feat(packs): entregar pack-relatorio piloto e golden fixtures
 
 ## Artefatos
 
