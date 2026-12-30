@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bora-cli"
+version = "0.1.0"
+description = "Motor determinístico de concepção, governança normativa e execução controlada sobre ferramentas Linux"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["rich>=13.7.0,<15.0.0"]
+
+[project.scripts]
+bora = "bora.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bora*"]
+
+[tool.setuptools.package-data]
+bora = [
+    "core/prompts/**/*.md",
+    "packs/**/*",
+]

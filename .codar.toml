@@ -1,0 +1,28 @@
+[testes]
+cmd_etapa = "python3 -m unittest discover -s tests -v"
+cmd_global = "python3 -m unittest discover -s tests -v"
+repetir_testes = 1
+mutacao = false
+
+[git]
+branch_protegida = ["main"]
+isolar_branch = true
+push_auto = false
+
+[arquitetura]
+proibir_import = ["bora/core -> bora/packs"]
+
+[limites]
+max_chamadas_sessao = 120
+timeout_padrao_s = 900
+
+[airlock]
+sanitizar_padrao = true
+ignorar_padroes = []
+ignorar_termos = []
+
+[planejamento]
+modo_esqueleto = true
+max_arquivos_por_etapa = 6
+orcamento_mapa_bytes = 28000
+lote_expansao = 3
