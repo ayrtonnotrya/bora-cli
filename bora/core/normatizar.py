@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 
 from .airlock import ErroAirlockResidual, sanitizar_texto_airlock, verificar_residual_airlock
 from .caminhos import (
+    CICLOS_DIR,
     NORMATIVA_PATH,
     RUNTIME_DIR,
     escrever_texto_atomico,
@@ -30,6 +31,7 @@ ORIGEM_NORMATIZAR = "bora.core.normatizar:normatizar"
 PROMPT_ESPECIFICADOR_NORMATIVO = (
     Path(__file__).resolve().parent / "prompts" / "governanca" / "01-especificador-normativo.md"
 )
+_SEED_NORMATIVA_INICIAL = "# NORMATIVA\n\n"
 
 _ACOES_NORMATIVAS = ("Criada", "Alterada", "Revogada")
 _RE_HEADING_NORMA = re.compile(r"^###\s+([A-Z]{3}-\d{3})\s*(?:[—–-]\s*(.*))?$", re.MULTILINE)
@@ -916,6 +918,67 @@ def validar_elo_2_decreto_normativa(
     return _resultado_elo("Elo2", achados)
 
 
+def _extrair_saida_agente(resultado: Any) -> str:
+    if resultado is None:
+        return ""
+    if isinstance(resultado, str):
+        return resultado
+    if hasattr(resultado, "stdout"):
+        return str(getattr(resultado, "stdout") or "")
+    if hasattr(resultado, "texto"):
+        return str(getattr(resultado, "texto") or "")
+    return str(resultado)
+
+
+def _executor_padrao_normatizar(
+    prompt: str,
+    *,
+    fase: str = "normatizar",
+    prompt_path: Optional[Path] = None,
+    projeto: Union[str, Path] = ".",
+    ciclo: Union[int, str] = "01",
+    **_: Any,
+) -> str:
+    from .runner import executar_agente_cli
+
+    resultado = executar_agente_cli(
+        prompt=prompt,
+        projeto=projeto,
+        ciclo=ciclo,
+        etapa=fase,
+        volta=1,
+    )
+    if not getattr(resultado, "ok", False):
+        raise RuntimeError(
+            f"agente CLI falhou na fase {fase}: "
+            f"{getattr(resultado, 'status', 'ERRO')}"
+        )
+    return _extrair_saida_agente(resultado)
+
+
+def _localizar_deliberacao(
+    projeto: Union[str, Path], ciclo: Union[int, str]
+) -> Optional[Path]:
+    nome = _nome_ciclo(ciclo)
+    candidatos = [
+        Path(projeto) / CICLOS_DIR / f"ciclo-{nome}" / "deliberacao.md",
+        Path(projeto)
+        / "docs"
+        / "auditoria"
+        / "consolidado"
+        / f"deliberacao-ciclo-{nome}.md",
+    ]
+    for caminho in candidatos:
+        try:
+            if caminho.is_file() and caminho.read_text(
+                encoding="utf-8", errors="replace"
+            ).strip():
+                return caminho
+        except OSError:
+            continue
+    return None
+
+
 def _resolver_delta_por_agente(
     executar_prompt: Callable[..., Any],
     projeto: Union[str, Path],
@@ -1048,9 +1111,16 @@ def normatizar(
             timestamp_iso_local=timestamp,
         )
 
-    if not norm_path.exists():
-        return _falhar("NORMATIVA.md não encontrada", restaurado=False)
-    normativa_original = norm_path.read_text(encoding="utf-8")
+    if norm_path.is_file():
+        try:
+            normativa_original = norm_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return _falhar(
+                f"falha ao ler NORMATIVA.md: {type(exc).__name__}",
+                restaurado=False,
+            )
+    else:
+        normativa_original = ""
     delta_bruto = delta_texto
     if delta is None:
         if executar_prompt is None:
@@ -1078,12 +1148,18 @@ def normatizar(
             )
 
             if (
-                not caminho_snapshot_petreas(raiz, ciclo).exists()
+                normativa_original.strip()
+                and not caminho_snapshot_petreas(raiz, ciclo).exists()
                 and not caminho_cadeia_petreas(raiz, ciclo).exists()
             ):
                 capturar_baseline_sem_trava(raiz, ciclo, norm_path)
+            base_normativa = (
+                normativa_original
+                if normativa_original.strip()
+                else _SEED_NORMATIVA_INICIAL
+            )
             aplicacao = aplicar_delta_normativo(
-                normativa_original, delta, ciclo=ciclo
+                base_normativa, delta, ciclo=ciclo
             )
             if not aplicacao.ok:
                 return _falhar(
@@ -1224,14 +1300,42 @@ def cmd_normatizar(args: Any, *, saida=None) -> int:
     decreto = getattr(args, "decreto", "")
     if decreto and Path(decreto).is_file():
         decreto = Path(decreto).read_text(encoding="utf-8")
+    caminho_delib = getattr(args, "deliberacao", None)
+    if caminho_delib is None:
+        encontrada = _localizar_deliberacao(projeto, ciclo)
+        caminho_delib = str(encontrada) if encontrada is not None else None
+    texto_delib = ""
+    if caminho_delib and Path(caminho_delib).is_file():
+        texto_delib = Path(caminho_delib).read_text(encoding="utf-8")
+    if not pauta and texto_delib:
+        pauta = texto_delib
+    if not decreto and texto_delib:
+        decreto = texto_delib
+
+    def _executor_cli(
+        prompt: str,
+        *,
+        fase: str = "normatizar",
+        prompt_path: Optional[Path] = None,
+        **_: Any,
+    ) -> str:
+        return _executor_padrao_normatizar(
+            prompt,
+            fase=fase,
+            prompt_path=prompt_path,
+            projeto=projeto,
+            ciclo=ciclo,
+        )
+
     resultado = normatizar(
         projeto,
         ciclo,
         delta,
         pauta_texto=pauta,
         decreto_texto=decreto,
-        deliberacao_path=getattr(args, "deliberacao", None),
+        deliberacao_path=caminho_delib,
         args=args,
+        executar_prompt=_executor_cli if delta is None else None,
     )
     if resultado.ok:
         fluxo.write(

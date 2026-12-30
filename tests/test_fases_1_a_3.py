@@ -870,6 +870,66 @@ class TestNormatizar(unittest.TestCase):
         self.assertIn("INV-001", normativa)
         self.assertIn("RGN-001", normativa)
 
+    def test_normatizar_cria_normativa_quando_ausente(self) -> None:
+        normativa = self.raiz / "docs" / "NORMATIVA.md"
+        normativa.unlink()
+        delib_path = self.raiz / "docs" / "ciclos" / "ciclo-01" / "deliberacao.md"
+        delib_path.parent.mkdir(parents=True, exist_ok=True)
+        delib_path.write_text(DELIBERACAO_OK, encoding="utf-8")
+        resultado = normatizar(
+            self.raiz,
+            "01",
+            DELTA_RGN_010,
+            pauta_texto=DELIBERACAO_OK,
+            decreto_texto=DELIBERACAO_OK,
+            deliberacao_path=delib_path,
+        )
+        self.assertTrue(resultado.ok, resultado.erros)
+        self.assertTrue(normativa.is_file())
+        texto = normativa.read_text(encoding="utf-8")
+        self.assertIn("# NORMATIVA", texto)
+        self.assertIn("RGN-010", texto)
+        self.assertIsNotNone(resultado.guarda_petreas)
+
+    def test_normatizar_falha_sem_normativa_restaura_ausencia(self) -> None:
+        normativa = self.raiz / "docs" / "NORMATIVA.md"
+        normativa.unlink()
+        delta_invalido = """### RGN-001 — Alteração inexistente
+
+- **Ação:** Alterada
+- **Cláusula Pétrea:** Não
+- **Enunciado:** QUANDO x, O SISTEMA DEVE y.
+"""
+        resultado = normatizar(self.raiz, "01", delta_invalido)
+        self.assertFalse(resultado.ok)
+        self.assertEqual(resultado.codigo, 2)
+        self.assertFalse(normativa.exists())
+        self.assertIsNotNone(resultado.caminho_rascunho)
+        self.assertTrue(resultado.caminho_rascunho.is_file())
+
+    def test_cmd_normatizar_bootstraps_e_auto_localiza_deliberacao(self) -> None:
+        normativa = self.raiz / "docs" / "NORMATIVA.md"
+        normativa.unlink()
+        consolidado = self.raiz / "docs" / "auditoria" / "consolidado"
+        consolidado.mkdir(parents=True, exist_ok=True)
+        delib = consolidado / "deliberacao-ciclo-01.md"
+        delib.write_text(DELIBERACAO_OK, encoding="utf-8")
+        args = mod_normatizar.criar_parser_normatizar().parse_args(
+            ["--projeto", str(self.raiz), "--ciclo", "01"]
+        )
+        saida = io.StringIO()
+        with mock.patch.object(
+            mod_normatizar,
+            "_executor_padrao_normatizar",
+            return_value=DELTA_RGN_010,
+        ) as agente:
+            codigo = mod_normatizar.cmd_normatizar(args, saida=saida)
+        self.assertEqual(codigo, 0)
+        self.assertTrue(agente.called)
+        self.assertIn("NORMATIZADA", saida.getvalue())
+        self.assertTrue(normativa.is_file())
+        self.assertIn("RGN-010", normativa.read_text(encoding="utf-8"))
+
     def test_normatizar_bloqueia_petrea_sem_desbloqueio_e_salva_rascunho(self) -> None:
         original = (self.raiz / "docs" / "NORMATIVA.md").read_text(encoding="utf-8")
         delta_petrea = """### INV-001 — Alteração pétrea
@@ -1164,6 +1224,83 @@ class TestPlanejar(unittest.TestCase):
         self.assertEqual(r.fase, "3B")
         d = detectar_escalar_decisor("ESCALAR_DECISOR [D] aguardar operador")
         self.assertEqual(d.tipo, "D")
+
+    def test_planejar_bloqueia_entradas_ausentes_sem_chamar_agente(self) -> None:
+        chamadas: list[str] = []
+
+        def fake(prompt, **kwargs):
+            chamadas.append(str(kwargs.get("fase", "")))
+            return "NAO DEVERIA SER CHAMADO"
+
+        resultado = planejar(
+            self.raiz,
+            "01",
+            pack=self.pack,
+            normativa_texto="",
+            deliberacao_texto="",
+            executar_prompt=fake,
+        )
+        self.assertFalse(resultado.ok)
+        self.assertEqual(resultado.codigo, 2)
+        self.assertEqual(resultado.status, "BLOQUEADO_ENTRADAS")
+        self.assertEqual(chamadas, [])
+        self.assertTrue(any("NORMATIVA" in erro for erro in resultado.erros))
+        self.assertTrue(any("deliberação" in erro for erro in resultado.erros))
+
+    def test_planejar_bloqueia_deliberacao_sem_dos_aprovado(self) -> None:
+        deliberacao_descartada = """# DELIBERAÇÃO — CICLO 01
+
+### DOS-001 — Item descartado
+
+- **Resolução:** DESCARTADA
+"""
+        chamadas: list[str] = []
+        resultado = planejar(
+            self.raiz,
+            "01",
+            pack=self.pack,
+            normativa_texto=self.normativa_nova,
+            deliberacao_texto=deliberacao_descartada,
+            executar_prompt=lambda *a, **k: chamadas.append("x") or "NAO DEVERIA SER CHAMADO",
+        )
+        self.assertFalse(resultado.ok)
+        self.assertEqual(resultado.codigo, 2)
+        self.assertEqual(resultado.status, "BLOQUEADO_ENTRADAS")
+        self.assertEqual(chamadas, [])
+        self.assertTrue(any("escopo aprovado" in erro for erro in resultado.erros))
+
+    def test_planejar_le_deliberacao_do_consolidado(self) -> None:
+        consolidado = self.raiz / "docs" / "auditoria" / "consolidado"
+        consolidado.mkdir(parents=True, exist_ok=True)
+        (consolidado / "deliberacao-ciclo-01.md").write_text(
+            DELIBERACAO_OK, encoding="utf-8"
+        )
+        caminho = consolidado / "plano-implementacao-ciclo-01.md"
+
+        def fake(prompt, *, fase, **kwargs):
+            if fase.endswith("3A_esqueleto"):
+                return "### ETP-001 — feat(core): etapa simples\n\n- **Alvos e Wiring Real:** `bora/core/a.py`.\n"
+            if fase.endswith("3B_planejador") or fase.endswith("3C_consolidador"):
+                return PLANO_VALIDO
+            if "revisor" in fase:
+                return "ok"
+            if fase.endswith("3C_juiz_gate"):
+                return "STATUS_GATE: APROVADO\n"
+            return ""
+
+        resultado = planejar(
+            self.raiz,
+            "01",
+            pack=self.pack,
+            cerimonia="enxuto",
+            caminho_plano=caminho,
+            normativa_texto=self.normativa_nova,
+            diretriz_texto="# Diretriz\n- **DIR-007** — escopo\n",
+            alteracoes=[],
+            executar_prompt=fake,
+        )
+        self.assertTrue(resultado.ok, resultado.erros)
+        self.assertTrue(caminho.is_file())
 
     def test_pipeline_3a_3b_3c_contagem_revisores_e_escalacao(self) -> None:
         chamadas: list[str] = []

@@ -86,6 +86,15 @@ _RE_STATUS_GATE_BLOQUEADO = re.compile(
     re.IGNORECASE,
 )
 _RE_GATE_REPROVADO = re.compile(r"\bREPROVADO\b|\bBLOQUEAR_GATE\b", re.IGNORECASE)
+_RE_HEADING_DOS = re.compile(r"^###\s+(DOS-\d{3})\b[^\n]*$", re.MULTILINE)
+_RE_RESOLUCAO_DOS = re.compile(
+    r"^\s*-\s*(?:\*\*)?Resolução:(?:\*\*)?\s*([A-ZÇÃ]+)\b",
+    re.MULTILINE | re.IGNORECASE,
+)
+_RE_SECAO_4_PLANO = re.compile(
+    r"^##\s*4(?:\b|[.\-:])[^\n]*\n(.*?)(?=^##\s+|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 def _nome_ciclo(ciclo: Union[int, str]) -> str:
@@ -512,6 +521,63 @@ def avaliar_pre_gate_cerimonia(
         contagem=contagem,
         status="BLOQUEADO",
     )
+
+
+def _dos_aprovados_deliberacao(texto: str) -> tuple[str, ...]:
+    bruto = "" if texto is None else str(texto)
+    aprovados: list[str] = []
+    achados = list(_RE_HEADING_DOS.finditer(bruto))
+    for indice, achado in enumerate(achados):
+        inicio = achado.start()
+        fim = achados[indice + 1].start() if indice + 1 < len(achados) else len(bruto)
+        bloco = bruto[inicio:fim]
+        casou = _RE_RESOLUCAO_DOS.search(bloco)
+        if casou and casou.group(1).upper() == "APROVADA":
+            aprovados.append(achado.group(1))
+    if aprovados:
+        return tuple(dict.fromkeys(aprovados))
+    secao = _RE_SECAO_4_PLANO.search(bruto)
+    if secao:
+        return tuple(dict.fromkeys(re.findall(r"\bDOS-\d{3}\b", secao.group(1))))
+    return ()
+
+
+def _validar_entradas_planejamento(
+    normativa_texto: str, deliberacao_texto: str, nome_ciclo: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    erros: list[str] = []
+    fis: list[str] = []
+    if not str(normativa_texto or "").strip():
+        erros.append(
+            "NORMATIVA ausente ou vazia em docs/NORMATIVA.md; "
+            "execute `bora normatizar` antes de `bora planejar`."
+        )
+        fis.append(_fis_id("ENTRADA_PLANEJAMENTO_AUSENTE", "NORMATIVA"))
+    if not str(deliberacao_texto or "").strip():
+        erros.append(
+            f"deliberação do ciclo {nome_ciclo} ausente ou vazia; "
+            "execute a Fase 2 (`bora deliberar`) antes de `bora planejar`."
+        )
+        fis.append(
+            _fis_id(
+                "ENTRADA_PLANEJAMENTO_AUSENTE",
+                f"deliberacao-ciclo-{nome_ciclo}",
+            )
+        )
+    else:
+        consistencia = validar_consistencia_deliberacao(deliberacao_texto)
+        if not consistencia.ok:
+            erros.append(
+                "deliberação inválida: " + "; ".join(consistencia.erros)
+            )
+            fis.extend(consistencia.fis)
+        elif not _dos_aprovados_deliberacao(deliberacao_texto):
+            erros.append(
+                f"deliberação do ciclo {nome_ciclo} sem escopo aprovado "
+                "(nenhum DOS-xxx aprovado); planejamento não pode inventar escopo."
+            )
+            fis.append(_fis_id("SEM_ESCOPO_APROVADO", f"ciclo-{nome_ciclo}"))
+    return tuple(erros), tuple(dict.fromkeys(fis))
 
 
 def detectar_escalar_decisor(
@@ -1109,21 +1175,46 @@ def planejar(
             timestamp_iso_local=timestamp,
         )
     raiz = Path(projeto)
+    nome_ciclo = _nome_ciclo(ciclo)
     normativa_eff = (
         normativa_texto
         if normativa_texto is not None
         else _ler_texto(raiz / NORMATIVA_PATH)
     )
-    delib_eff = (
-        deliberacao_texto
-        if deliberacao_texto is not None
-        else _ler_texto(raiz / "docs" / "ciclos" / f"ciclo-{_nome_ciclo(ciclo)}" / "deliberacao.md")
+    if deliberacao_texto is not None:
+        delib_eff = deliberacao_texto
+    else:
+        delib_eff = ""
+        for candidato in (
+            raiz / "docs" / "ciclos" / f"ciclo-{nome_ciclo}" / "deliberacao.md",
+            raiz
+            / "docs"
+            / "auditoria"
+            / "consolidado"
+            / f"deliberacao-ciclo-{nome_ciclo}.md",
+        ):
+            texto_candidato = _ler_texto(candidato)
+            if texto_candidato.strip():
+                delib_eff = texto_candidato
+                break
+    erros_entrada, fis_entrada = _validar_entradas_planejamento(
+        normativa_eff, delib_eff, nome_ciclo
     )
+    if erros_entrada:
+        return ResultadoPlanejamento(
+            ok=False,
+            codigo=CODIGO_BLOQUEIO,
+            status="BLOQUEADO_ENTRADAS",
+            cerimonia=cerimonia_eff,
+            erros=erros_entrada,
+            fis=fis_entrada,
+            timestamp_iso_local=timestamp,
+        )
     caminho = (
         Path(caminho_plano)
         if caminho_plano is not None
         else raiz / "docs" / "auditoria" / "consolidado"
-        / f"plano-implementacao-ciclo-{_nome_ciclo(ciclo)}.md"
+        / f"plano-implementacao-ciclo-{nome_ciclo}.md"
     )
     plano_anterior_texto = _ler_texto(caminho)
     recorte: Optional[ResultadoRecorte] = None
