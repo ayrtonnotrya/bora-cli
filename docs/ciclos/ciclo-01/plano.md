@@ -156,7 +156,7 @@
   - `bora/core/ciclos_manifesto.py`: preserva `plano.md`, `deliberacao.md`, `riscos-residuais.md`, `gate.md` e `manifesto.md` (`commit → ETP`) em `docs/ciclos/ciclo-XX/`. O `manifesto.md` estampa o hash da geração inicial do manifesto de evidências como âncora durável imutável, confrontada por `verificar_integridade_evidencias`; divergência entre âncora e manifesto vivo emite `FIS-xxx` bloqueante.
   - `bora/core/rastrear.py`: varredura read-only com `followlinks=False`, limite 1 MiB, diretórios e extensões lidos do pack, ignorando normas com `Vigência: Revogada`, saída sanitizada pelo Airlock, `--estrito` retorna exit 2 para pétrea sem prova.
   - Comando: `python3 -m unittest tests.test_fases_4_e_5 -v` e `python3 -m unittest discover -s tests -v`.
-- **Status de Execução (Fase 4):** `[ ] Pendente`
+- **Status de Execução (Fase 4):** [x] Concluída
 
 ### ETP-009 — feat(cli): integrar validar, init, doctor, status e cli main
 

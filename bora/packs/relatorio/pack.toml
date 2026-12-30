@@ -1,0 +1,67 @@
+versao = "1.0.0"
+nome = "relatorio"
+titulo = "Relatório Auditável"
+cerimonia_padrao = "enxuto"
+sujeitos_ears = ["O RELATÓRIO", "O LAUDO", "O SISTEMA"]
+padrao_evidencia = "<!-- fonte: arquivo.csv#linha:coluna -->"
+extensoes_producao = [".md", ".typ", ".csv", ".json", ".svg", ".pdf"]
+diretorios_producao = ["modelo", "saida"]
+extensoes_verificacao = [".md", ".typ", ".csv", ".json", ".svg", ".pdf"]
+diretorios_verificacao = ["modelo", "saida"]
+ferramentas_opcionais = ["typst", "pandoc", "vale"]
+
+[[lentes]]
+sigla = "FID-001"
+nome = "Fidelidade de Dados"
+descricao = "Confere paridade numérica entre âncoras do relatório e evidências imutáveis, lente {SIGLA_FID_001}."
+prompt = "prompts/auditores/01-fidelidade-dados.md"
+placeholders = ["{SIGLA_FID_001}"]
+
+[[lentes]]
+sigla = "EDI-002"
+nome = "Estrutura Editorial"
+descricao = "Valida seções obrigatórias, citações, tabelas, anexos e ausência de placeholders, lente {SIGLA_EDI_002}."
+prompt = "prompts/auditores/02-estrutura-editorial.md"
+placeholders = ["{SIGLA_EDI_002}"]
+
+[[lentes]]
+sigla = "INC-003"
+nome = "Incertezas e Premissas"
+descricao = "Protege itens INCERTEZA_FACTUAL contra fabricação de dados sem confirmação, lente {SIGLA_INC_003}."
+prompt = "prompts/auditores/03-incertezas-premissas.md"
+placeholders = ["{SIGLA_INC_003}"]
+
+[[lentes]]
+sigla = "PRV-004"
+nome = "Privacidade e Sigilo"
+descricao = "Detecta exposição de credenciais, dados pessoais e metadados sensíveis no relatório, lente {SIGLA_PRV_004}."
+prompt = "prompts/auditores/04-privacidade-sigilo.md"
+placeholders = ["{SIGLA_PRV_004}"]
+
+[[revisores]]
+nome = "Revisor de Relatório"
+prompt = "prompts/revisores/01-revisor-relatorio.md"
+
+[[verificadores]]
+nome = "Verificador de Dados"
+prompt = "prompts/verificadores/01-verificador-dados.md"
+
+[[verificadores]]
+nome = "Verificador Editorial"
+prompt = "prompts/verificadores/02-verificador-editorial.md"
+
+[[sensores]]
+nome = "paridade_dados"
+titulo = "Paridade numérica com evidências imutáveis"
+script = "sensores/paridade_dados.py"
+sha256 = "e5bd560eda5159d0b63729c670af6c83353f147607279e787a46669043aba84b"
+modo = "bloqueante"
+timeout_s = 30
+
+[[sensores]]
+nome = "citacoes_estrutura"
+titulo = "Seções obrigatórias, citações e anti-fabricação"
+script = "sensores/citacoes_estrutura.py"
+sha256 = "26934e85fd915ffc4a9c59a354b353155adc288f488718c8d7427c51591d31a1"
+modo = "bloqueante"
+timeout_s = 30

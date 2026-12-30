@@ -305,8 +305,11 @@ class TestPackCarregamento(unittest.TestCase):
             encontrado = descobrir_pack("duplo", projeto, home=home)
             self.assertEqual(encontrado.resolve(), pack_user.resolve())
             listados = listar_packs(projeto, home=home)
-            self.assertEqual([item["nome"] for item in listados], ["duplo"])
+            self.assertEqual(
+                [item["nome"] for item in listados], ["duplo", "relatorio"]
+            )
             self.assertEqual(listados[0]["origem"], "usuario")
+            self.assertEqual(listados[1]["origem"], "embutido")
 
     def test_carregar_pack_valido_com_skill_progressive_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
